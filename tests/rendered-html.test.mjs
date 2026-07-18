@@ -1,7 +1,14 @@
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import test from "node:test";
-import { transposeChord, transposeKey, transposeLabel } from "../app/music.ts";
+import { detectChordTimeline } from "../server/analyze.mjs";
+import {
+  AUTO_SCROLL_PIXELS_PER_SECOND,
+  getAutoScrollTarget,
+  transposeChord,
+  transposeKey,
+  transposeLabel,
+} from "../app/music.ts";
 
 async function render() {
   const workerUrl = new URL("../dist/server/index.js", import.meta.url);
@@ -65,6 +72,7 @@ test("ships mutually exclusive sources and a server-side local analysis pipeline
   assert.match(page, /youtube\.com\/embed/);
   assert.match(page, /i\.ytimg\.com\/vi/);
   assert.match(page, /ChordDiagram/);
+  assert.match(page, /E: \{ frets: \["0", "2", "2", "1", "0", "0"\]/);
   assert.match(page, /displayMode === "inline"/);
   assert.match(page, /displayMode === "stacked"/);
   assert.match(page, /transposeSteps\?: number/);
@@ -79,17 +87,21 @@ test("ships mutually exclusive sources and a server-side local analysis pipeline
   assert.match(styles, /\.chord-tooltip \{[\s\S]*background: #fffef9/);
   assert.match(styles, /repeat\(auto-fill, minmax\(min\(124px, 100%\), 1fr\)\)/);
   assert.match(analyzer, /automatic-speech-recognition/);
-  assert.match(analyzer, /onnx-community\/whisper-tiny/);
-  assert.match(analyzer, /dtype: "fp32"/);
+  assert.match(analyzer, /onnx-community\/whisper-small\.en/);
+  assert.match(analyzer, /dtype: "q8"/);
+  assert.match(analyzer, /CHORD_QUALITIES/);
+  assert.match(analyzer, /transitionPenalty/);
+  assert.match(analyzer, /num_beams: 3/);
   assert.match(analyzer, /estimateTempo/);
   assert.match(analyzer, /detectChordTimeline/);
   assert.match(analyzer, /skill === "Beginner"/);
-  assert.match(analyzer, /skill === "Intermediate"/);
-  assert.match(analyzer, /m11.*maj9/);
+  assert.match(analyzer, /Intermediate: \[/);
+  assert.match(analyzer, /suffix: "7"/);
   assert.match(analyzer, /"ffmpeg"/);
   assert.match(server, /"yt-dlp"/);
   assert.match(server, /prepareYouTubeSource/);
   assert.match(server, /prepareUploadedSource/);
+  assert.match(server, /getYouTubeCaptions/);
   assert.match(packageJson, /@huggingface\/transformers/);
   assert.match(packageJson, /scripts\/local-dev\.mjs/);
   assert.match(packageJson, /server\/index\.mjs/);
@@ -111,4 +123,38 @@ test("transposes simple, extended, and slash chords without changing their quali
   assert.equal(transposeKey("F# major", -1), "F major");
   assert.equal(transposeLabel(0), "Original");
   assert.equal(transposeLabel(3), "+3 semitones");
+});
+
+test("auto-scroll speeds remain distinct and accumulate sub-pixel movement", () => {
+  assert.deepEqual(AUTO_SCROLL_PIXELS_PER_SECOND, [0, 18, 34, 56, 84, 120]);
+  const positions = [1, 2, 3, 4, 5].map((speed) =>
+    getAutoScrollTarget(100, 2500, speed, 1000),
+  );
+  assert.deepEqual(positions, [145, 185, 240, 310, 400]);
+  assert.equal(getAutoScrollTarget(995, 1000, 5, 1000), 1000);
+});
+
+test("chord detection simplifies harmony for beginners without losing richer levels", () => {
+  const sampleRate = 16_000;
+  const duration = 4.5;
+  const audio = new Float32Array(sampleRate * duration);
+  const a7Frequencies = [
+    110, 138.591, 164.814, 195.998,
+    220, 277.183, 329.628, 391.995,
+  ];
+  for (let index = 0; index < audio.length; index += 1) {
+    for (const frequency of a7Frequencies) {
+      audio[index] +=
+        Math.sin((2 * Math.PI * frequency * index) / sampleRate) /
+        a7Frequencies.length;
+    }
+  }
+  assert.equal(
+    detectChordTimeline(audio, duration, "Beginner").timeline[0].chord,
+    "A",
+  );
+  assert.equal(
+    detectChordTimeline(audio, duration, "Intermediate").timeline[0].chord,
+    "A7",
+  );
 });

@@ -23,8 +23,10 @@ npm run dev
 Open the local URL printed by the web process. `npm run dev` starts both the
 Fretly web interface and its private analysis server.
 
-The first analysis downloads the Whisper Tiny speech model to the local model
-cache. Later runs reuse that copy.
+The first analysis downloads the Whisper Small English speech model to the
+local model cache. Later runs reuse that copy. For YouTube videos with captions,
+Fretly prefers those timed captions and falls back to local transcription when
+captions are unavailable.
 
 ## How data is handled
 

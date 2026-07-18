@@ -1,7 +1,12 @@
 "use client";
 
 import { FormEvent, useEffect, useMemo, useRef, useState } from "react";
-import { transposeChord, transposeKey, transposeLabel } from "./music";
+import {
+  getAutoScrollTarget,
+  transposeChord,
+  transposeKey,
+  transposeLabel,
+} from "./music";
 
 type SkillLevel = "Beginner" | "Intermediate" | "Expert";
 type DisplayMode = "inline" | "stacked";
@@ -48,8 +53,20 @@ const LOCAL_API_URL = "http://127.0.0.1:8788";
 const CHORD_FINGERINGS: Record<string, { frets: string[]; fingers: number[] }> = {
   C: { frets: ["x", "3", "2", "0", "1", "0"], fingers: [0, 3, 2, 0, 1, 0] },
   G: { frets: ["3", "2", "0", "0", "0", "3"], fingers: [2, 1, 0, 0, 0, 3] },
+  D: { frets: ["x", "x", "0", "2", "3", "2"], fingers: [0, 0, 0, 1, 3, 2] },
+  A: { frets: ["x", "0", "2", "2", "2", "0"], fingers: [0, 0, 1, 2, 3, 0] },
+  E: { frets: ["0", "2", "2", "1", "0", "0"], fingers: [0, 2, 3, 1, 0, 0] },
   Am: { frets: ["x", "0", "2", "2", "1", "0"], fingers: [0, 0, 2, 3, 1, 0] },
-  F: { frets: ["1", "3", "3", "2", "1", "1"], fingers: [1, 3, 4, 2, 1, 1] },
+  Em: { frets: ["0", "2", "2", "0", "0", "0"], fingers: [0, 2, 3, 0, 0, 0] },
+  Dm: { frets: ["x", "x", "0", "2", "3", "1"], fingers: [0, 0, 0, 2, 3, 1] },
+  F: { frets: ["x", "x", "3", "2", "1", "1"], fingers: [0, 0, 3, 2, 1, 1] },
+  B7: { frets: ["x", "2", "1", "2", "0", "2"], fingers: [0, 2, 1, 3, 0, 4] },
+  C7: { frets: ["x", "3", "2", "3", "1", "0"], fingers: [0, 3, 2, 4, 1, 0] },
+  D7: { frets: ["x", "x", "0", "2", "1", "2"], fingers: [0, 0, 0, 2, 1, 3] },
+  E7: { frets: ["0", "2", "0", "1", "0", "0"], fingers: [0, 2, 0, 1, 0, 0] },
+  G7: { frets: ["3", "2", "0", "0", "0", "1"], fingers: [3, 2, 0, 0, 0, 1] },
+  A7: { frets: ["x", "0", "2", "0", "2", "0"], fingers: [0, 0, 1, 0, 2, 0] },
+  Fmaj7: { frets: ["x", "x", "3", "2", "1", "0"], fingers: [0, 0, 3, 2, 1, 0] },
   "D/F#": { frets: ["2", "0", "0", "2", "3", "2"], fingers: [1, 0, 0, 2, 4, 3] },
   Em7: { frets: ["0", "2", "2", "0", "3", "0"], fingers: [0, 1, 2, 0, 3, 0] },
   Cadd9: { frets: ["x", "3", "2", "0", "3", "3"], fingers: [0, 2, 1, 0, 3, 4] },
@@ -111,9 +128,10 @@ function ChordDiagram({
   originalChord?: string;
   compact?: boolean;
 }) {
-  const simpleChord = chord.replace(/(maj9|m11|add9|m7)$/, (suffix) =>
-    suffix === "m11" || suffix === "m7" ? "m" : "",
-  );
+  const simpleChord = chord
+    .replace(/m7b5$/, "m")
+    .replace(/(maj9|maj7|add9|sus2|sus4|7|6)$/, "")
+    .replace(/(m11|m9|m7|m6)$/, "m");
   const fingering =
     CHORD_FINGERINGS[chord] ??
     CHORD_FINGERINGS[simpleChord] ??
@@ -283,15 +301,19 @@ export default function Home() {
 
   useEffect(() => {
     if (!autoScrollOn || !selectedId) return;
-    let previous = performance.now();
-    const pixelsPerSecond = 14 + autoScrollSpeed * 18;
+    const startedAt = performance.now();
+    const startedFrom = window.scrollY;
     const tick = (now: number) => {
-      const elapsed = Math.min(50, now - previous);
-      previous = now;
-      window.scrollBy({ top: (pixelsPerSecond * elapsed) / 1000, behavior: "auto" });
-      const atEnd =
-        window.scrollY + window.innerHeight >=
-        document.documentElement.scrollHeight - 4;
+      const maximumScroll =
+        document.documentElement.scrollHeight - window.innerHeight;
+      const target = getAutoScrollTarget(
+        startedFrom,
+        now - startedAt,
+        autoScrollSpeed,
+        maximumScroll,
+      );
+      window.scrollTo({ top: Math.round(target), behavior: "auto" });
+      const atEnd = target >= maximumScroll - 1;
       if (atEnd) {
         setAutoScrollOn(false);
         return;

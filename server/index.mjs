@@ -61,6 +61,83 @@ function safeExtension(fileName) {
   return /^\.[a-z0-9]{1,8}$/.test(extension) ? extension : ".media";
 }
 
+function decodeCaptionText(value) {
+  return value
+    .replace(/<[^>]+>/g, "")
+    .replace(/&amp;/g, "&")
+    .replace(/&quot;/g, '"')
+    .replace(/&#39;|&apos;/g, "'")
+    .replace(/&lt;/g, "<")
+    .replace(/&gt;/g, ">")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+function parseVttTime(value) {
+  const parts = value.trim().split(":").map(Number);
+  if (parts.length === 3) return parts[0] * 3600 + parts[1] * 60 + parts[2];
+  if (parts.length === 2) return parts[0] * 60 + parts[1];
+  return Number(value) || 0;
+}
+
+function parseVttCaptions(text) {
+  const lines = text.replace(/\r/g, "").split("\n");
+  const chunks = [];
+  for (let index = 0; index < lines.length; index += 1) {
+    if (!lines[index].includes("-->")) continue;
+    const [startText, endText] = lines[index].split("-->");
+    const start = parseVttTime(startText);
+    const end = parseVttTime(endText.trim().split(/\s+/)[0]);
+    const cueLines = [];
+    for (index += 1; index < lines.length && lines[index].trim(); index += 1) {
+      cueLines.push(lines[index]);
+    }
+    const cue = decodeCaptionText(cueLines.join(" "));
+    if (cue) chunks.push({ text: cue, timestamp: [start, end] });
+  }
+  return chunks;
+}
+
+async function getYouTubeCaptions(metadata) {
+  const manual = metadata.subtitles ?? {};
+  const automatic = metadata.automatic_captions ?? {};
+  const source = Object.keys(manual).some((key) => key === "en" || key.startsWith("en-"))
+    ? manual
+    : automatic;
+  const language =
+    ["en", "en-US", "en-GB"].find((key) => source[key]?.length) ??
+    Object.keys(source).find((key) => key.startsWith("en"));
+  if (!language) return [];
+
+  const tracks = source[language];
+  const track =
+    tracks.find((candidate) => candidate.ext === "json3") ??
+    tracks.find((candidate) => candidate.ext === "vtt");
+  if (!track?.url) return [];
+
+  try {
+    const response = await fetch(track.url, { signal: AbortSignal.timeout(12_000) });
+    if (!response.ok) return [];
+    if (track.ext === "json3") {
+      const captions = await response.json();
+      return (captions.events ?? [])
+        .filter((event) => event.segs?.length)
+        .map((event) => {
+          const text = decodeCaptionText(
+            event.segs.map((segment) => segment.utf8 ?? "").join(""),
+          );
+          const start = Number(event.tStartMs ?? 0) / 1000;
+          const end = start + Number(event.dDurationMs ?? 0) / 1000;
+          return { text, timestamp: [start, end] };
+        })
+        .filter((chunk) => chunk.text);
+    }
+    return parseVttCaptions(await response.text());
+  } catch {
+    return [];
+  }
+}
+
 async function parseForm(request) {
   const webRequest = new Request(`http://127.0.0.1:${PORT}${request.url}`, {
     method: request.method,
@@ -79,6 +156,7 @@ async function prepareYouTubeSource(url, workingDirectory) {
     url,
   ]);
   const metadata = JSON.parse(metadataText);
+  const captionChunks = await getYouTubeCaptions(metadata);
   const outputTemplate = join(workingDirectory, "youtube.%(ext)s");
   const downloadedPath = (
     await runForText("yt-dlp", [
@@ -104,6 +182,7 @@ async function prepareYouTubeSource(url, workingDirectory) {
 
   return {
     filePath: downloadedPath,
+    captionChunks,
     source: {
       kind: "youtube",
       videoId: String(metadata.id ?? ""),
@@ -129,6 +208,7 @@ async function prepareUploadedSource(file, workingDirectory) {
   await writeFile(filePath, Buffer.from(await file.arrayBuffer()));
   return {
     filePath,
+    captionChunks: [],
     source: {
       kind: "file",
       videoId: "",
@@ -174,7 +254,11 @@ const server = createServer(async (request, response) => {
       mode === "youtube"
         ? await prepareYouTubeSource(String(form.get("youtubeUrl") ?? ""), workingDirectory)
         : await prepareUploadedSource(form.get("file"), workingDirectory);
-    const analysis = await analyzeAudioFile(prepared.filePath, skill);
+    const analysis = await analyzeAudioFile(
+      prepared.filePath,
+      skill,
+      prepared.captionChunks,
+    );
     sendJson(response, 200, { source: prepared.source, analysis });
   } catch (error) {
     const rawMessage = error instanceof Error ? error.message : "Local analysis failed.";

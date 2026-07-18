@@ -9,6 +9,21 @@ const NOTE_VALUES: Record<string, number> = {
   "G#": 8, Ab: 8, A: 9, "A#": 10, Bb: 10, B: 11, Cb: 11,
 };
 
+export const AUTO_SCROLL_PIXELS_PER_SECOND = [0, 18, 34, 56, 84, 120];
+
+export function getAutoScrollTarget(
+  startedFrom: number,
+  elapsedMilliseconds: number,
+  speed: number,
+  maximumScroll: number,
+) {
+  const pixelsPerSecond = AUTO_SCROLL_PIXELS_PER_SECOND[speed] ?? 0;
+  return Math.min(
+    maximumScroll,
+    startedFrom + pixelsPerSecond * (elapsedMilliseconds / 1000),
+  );
+}
+
 export function transposeNote(note: string, steps: number) {
   const value = NOTE_VALUES[note];
   if (value === undefined) return note;
