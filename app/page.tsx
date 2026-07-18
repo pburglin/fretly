@@ -1,6 +1,7 @@
 "use client";
 
 import { FormEvent, useEffect, useMemo, useRef, useState } from "react";
+import { parseSection, serializeSection } from "./editor";
 import {
   getAutoScrollTarget,
   transposeChord,
@@ -44,6 +45,12 @@ type ServerAnalysisResponse = {
     thumbnail: string;
   };
   analysis: AnalysisResult;
+};
+
+type DraftSection = {
+  id: string;
+  label: string;
+  text: string;
 };
 
 const STORAGE_KEY = "fretly-song-archive-v1";
@@ -270,6 +277,9 @@ export default function Home() {
   const [archiveOpen, setArchiveOpen] = useState(true);
   const [autoScrollOn, setAutoScrollOn] = useState(false);
   const [autoScrollSpeed, setAutoScrollSpeed] = useState(3);
+  const [editMode, setEditMode] = useState(false);
+  const [draftSections, setDraftSections] = useState<DraftSection[]>([]);
+  const [editError, setEditError] = useState("");
   const scrollFrame = useRef<number | null>(null);
 
   useEffect(() => {
@@ -427,6 +437,9 @@ export default function Home() {
     setSelectedId(id);
     setPlayerOpen(false);
     setAutoScrollOn(false);
+    setEditMode(false);
+    setDraftSections([]);
+    setEditError("");
     window.location.hash = `song=${id}`;
     window.scrollTo({ top: 0, behavior: "smooth" });
   };
@@ -435,6 +448,9 @@ export default function Home() {
     setSelectedId(null);
     setPlayerOpen(false);
     setAutoScrollOn(false);
+    setEditMode(false);
+    setDraftSections([]);
+    setEditError("");
     window.history.replaceState(null, "", window.location.pathname);
   };
 
@@ -453,6 +469,72 @@ export default function Home() {
         song.id === selectedSong.id ? { ...song, transposeSteps: clamped } : song,
       ),
     );
+  };
+
+  const beginEditing = () => {
+    if (!selectedSong) return;
+    setAutoScrollOn(false);
+    setEditError("");
+    setDraftSections(
+      selectedSong.sections.map((section, index) => ({
+        id: `${selectedSong.id}-${index}-${Date.now()}`,
+        label: section.label,
+        text: serializeSection(section.lines),
+      })),
+    );
+    setEditMode(true);
+  };
+
+  const updateDraftSection = (
+    id: string,
+    changes: Partial<Pick<DraftSection, "label" | "text">>,
+  ) => {
+    setDraftSections((current) =>
+      current.map((section) =>
+        section.id === id ? { ...section, ...changes } : section,
+      ),
+    );
+  };
+
+  const moveDraftSection = (index: number, direction: -1 | 1) => {
+    setDraftSections((current) => {
+      const destination = index + direction;
+      if (destination < 0 || destination >= current.length) return current;
+      const next = [...current];
+      [next[index], next[destination]] = [next[destination], next[index]];
+      return next;
+    });
+  };
+
+  const saveEdits = () => {
+    if (!selectedSong) return;
+    const sections = draftSections
+      .map((section, index) => ({
+        label: section.label.trim() || `Part ${String.fromCharCode(65 + index)}`,
+        lines: parseSection(section.text),
+      }))
+      .filter((section) => section.lines.length);
+    if (!sections.length) {
+      setEditError("Keep at least one lyric line before saving.");
+      return;
+    }
+    const chords = [
+      ...new Set(
+        sections.flatMap((section) =>
+          section.lines.flatMap((line) =>
+            line.chords.map((change) => change.chord),
+          ),
+        ),
+      ),
+    ];
+    setSongs((current) =>
+      current.map((song) =>
+        song.id === selectedSong.id ? { ...song, sections, chords } : song,
+      ),
+    );
+    setEditMode(false);
+    setDraftSections([]);
+    setEditError("");
   };
 
   return (
@@ -832,42 +914,168 @@ export default function Home() {
               <section className="sheet">
                 <div className="sheet-toolbar">
                   <div><span className="eyebrow">Chord sheet</span><h2>Lyrics & chords</h2></div>
-                  <div className="view-toggle" aria-label="Chord display style">
-                    <button
-                      className={displayMode === "inline" ? "active" : ""}
-                      onClick={() => setDisplayMode("inline")}
-                      aria-pressed={displayMode === "inline"}
-                    >
-                      <span>[C] words</span> Inline
-                    </button>
-                    <button
-                      className={displayMode === "stacked" ? "active" : ""}
-                      onClick={() => setDisplayMode("stacked")}
-                      aria-pressed={displayMode === "stacked"}
-                    >
-                      <span>C&nbsp;&nbsp;&nbsp; G<br />words</span> Stacked
-                    </button>
+                  <div className="sheet-toolbar-actions">
+                    {!editMode && (
+                      <div className="view-toggle" aria-label="Chord display style">
+                        <button
+                          className={displayMode === "inline" ? "active" : ""}
+                          onClick={() => setDisplayMode("inline")}
+                          aria-pressed={displayMode === "inline"}
+                        >
+                          <span>[C] words</span> Inline
+                        </button>
+                        <button
+                          className={displayMode === "stacked" ? "active" : ""}
+                          onClick={() => setDisplayMode("stacked")}
+                          aria-pressed={displayMode === "stacked"}
+                        >
+                          <span>C&nbsp;&nbsp;&nbsp; G<br />words</span> Stacked
+                        </button>
+                      </div>
+                    )}
+                    {!editMode && (
+                      <button className="edit-sheet-button" onClick={beginEditing}>
+                        <span>✎</span> Edit
+                      </button>
+                    )}
                   </div>
                 </div>
-                <div className={`song-sheet ${displayMode}`}>
-                  {selectedSong.sections.map((section) => (
-                    <div className="song-section" key={section.label}>
-                      <h3>{section.label}</h3>
-                      {section.lines.map((line, index) =>
-                        displayMode === "inline" ? (
-                          <InlineLine line={line} transposeSteps={transposeSteps} key={index} />
-                        ) : (
-                          <StackedLine line={line} transposeSteps={transposeSteps} key={index} />
-                        ),
-                      )}
+
+                {editMode ? (
+                  <div className="sheet-editor">
+                    <div className="edit-guidance">
+                      <span>✎</span>
+                      <p>
+                        <strong>Edit words, lines, sections, and chords</strong>
+                        Put a chord directly before the word where it changes, such as{" "}
+                        <code>[C]Almost heaven</code>. When moving lyrics between
+                        sections, move their bracketed chord markers with them.
+                        Chords are edited in the original key; your transpose setting
+                        is applied afterward.
+                      </p>
                     </div>
-                  ))}
-                </div>
-                <div className="sheet-footer">
-                  <span>♩ Suggested strum</span>
-                  <strong>↓ &nbsp;↓↑&nbsp; ↑↓↑</strong>
-                  <small>Keep it relaxed at {selectedSong.bpm} BPM</small>
-                </div>
+
+                    <div className="edit-sections">
+                      {draftSections.map((section, index) => (
+                        <article className="edit-section-card" key={section.id}>
+                          <div className="edit-section-heading">
+                            <label>
+                              <span>Section name</span>
+                              <input
+                                value={section.label}
+                                onChange={(event) =>
+                                  updateDraftSection(section.id, {
+                                    label: event.target.value,
+                                  })
+                                }
+                                aria-label={`Section ${index + 1} name`}
+                              />
+                            </label>
+                            <div className="edit-section-actions">
+                              <button
+                                onClick={() => moveDraftSection(index, -1)}
+                                disabled={index === 0}
+                                aria-label={`Move ${section.label} up`}
+                              >
+                                ↑
+                              </button>
+                              <button
+                                onClick={() => moveDraftSection(index, 1)}
+                                disabled={index === draftSections.length - 1}
+                                aria-label={`Move ${section.label} down`}
+                              >
+                                ↓
+                              </button>
+                              <button
+                                className="remove-edit-section"
+                                onClick={() =>
+                                  setDraftSections((current) =>
+                                    current.filter((item) => item.id !== section.id),
+                                  )
+                                }
+                                aria-label={`Remove ${section.label}`}
+                              >
+                                Remove
+                              </button>
+                            </div>
+                          </div>
+                          <label className="section-text-editor">
+                            <span>Lyrics with chord markers · one lyric line per row</span>
+                            <textarea
+                              value={section.text}
+                              rows={Math.max(5, section.text.split("\n").length + 1)}
+                              onChange={(event) =>
+                                updateDraftSection(section.id, {
+                                  text: event.target.value,
+                                })
+                              }
+                              aria-label={`Edit lyrics and chords for ${section.label}`}
+                              spellCheck
+                            />
+                          </label>
+                        </article>
+                      ))}
+                    </div>
+
+                    <button
+                      className="add-edit-section"
+                      onClick={() =>
+                        setDraftSections((current) => [
+                          ...current,
+                          {
+                            id: `new-${Date.now()}-${current.length}`,
+                            label: `Part ${String.fromCharCode(65 + current.length)}`,
+                            text: "",
+                          },
+                        ])
+                      }
+                    >
+                      ＋ Add section
+                    </button>
+
+                    {editError && <p className="edit-error">{editError}</p>}
+                    <div className="edit-save-bar">
+                      <button
+                        className="cancel-edit"
+                        onClick={() => {
+                          setEditMode(false);
+                          setDraftSections([]);
+                          setEditError("");
+                        }}
+                      >
+                        Cancel
+                      </button>
+                      <button className="save-edits" onClick={saveEdits}>
+                        Save changes
+                      </button>
+                    </div>
+                  </div>
+                ) : (
+                  <>
+                    <div className={`song-sheet ${displayMode}`}>
+                      {selectedSong.sections.map((section, sectionIndex) => (
+                        <div
+                          className="song-section"
+                          key={`${section.label}-${sectionIndex}`}
+                        >
+                          <h3>{section.label}</h3>
+                          {section.lines.map((line, index) =>
+                            displayMode === "inline" ? (
+                              <InlineLine line={line} transposeSteps={transposeSteps} key={index} />
+                            ) : (
+                              <StackedLine line={line} transposeSteps={transposeSteps} key={index} />
+                            ),
+                          )}
+                        </div>
+                      ))}
+                    </div>
+                    <div className="sheet-footer">
+                      <span>♩ Suggested strum</span>
+                      <strong>↓ &nbsp;↓↑&nbsp; ↑↓↑</strong>
+                      <small>Keep it relaxed at {selectedSong.bpm} BPM</small>
+                    </div>
+                  </>
+                )}
               </section>
             </div>
           )}

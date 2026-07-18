@@ -9,6 +9,12 @@ import {
   transposeKey,
   transposeLabel,
 } from "../app/music.ts";
+import {
+  parseLyricLine,
+  parseSection,
+  serializeLyricLine,
+  serializeSection,
+} from "../app/editor.ts";
 
 async function render() {
   const workerUrl = new URL("../dist/server/index.js", import.meta.url);
@@ -84,7 +90,13 @@ test("ships mutually exclusive sources and a server-side local analysis pipeline
   assert.match(page, /aria-label="Auto-scroll speed"/);
   assert.match(page, /className="chord-tooltip"/);
   assert.match(page, /window\.print\(\)/);
+  assert.match(page, /className="edit-sheet-button"/);
+  assert.match(page, /serializeSection\(section\.lines\)/);
+  assert.match(page, /lines: parseSection\(section\.text\)/);
+  assert.match(page, /Save changes/);
+  assert.match(page, /setSongs\(\(current\) =>/);
   assert.match(styles, /@media print/);
+  assert.match(styles, /\.sheet-editor/);
   assert.match(styles, /\.chord-reference:hover \.chord-tooltip/);
   assert.match(styles, /\.fretboard \{ display: block/);
   assert.match(styles, /\.chord-tooltip \{[\s\S]*background: #fffef9/);
@@ -115,6 +127,41 @@ test("ships mutually exclusive sources and a server-side local analysis pipeline
   await assert.rejects(
     readFile(new URL("../.openai/hosting.json", import.meta.url), "utf8"),
     { code: "ENOENT" },
+  );
+});
+
+test("editable chord markers preserve chord positions through lyric and section changes", () => {
+  const line = {
+    lyric: "Almost heaven",
+    chords: [
+      { chord: "C", at: 0 },
+      { chord: "G", at: 7 },
+    ],
+  };
+  assert.equal(serializeLyricLine(line), "[C]Almost [G]heaven");
+  assert.deepEqual(parseLyricLine("[C]Almost [G]heaven"), line);
+
+  const movedSections = [
+    {
+      label: "Part A",
+      text: "[C]Almost heaven\nWest Virginia",
+    },
+    {
+      label: "Part B",
+      text: "Take me home\n[G]to the place I belong",
+    },
+  ].map((section) => ({
+    label: section.label,
+    lines: parseSection(section.text),
+  }));
+
+  assert.deepEqual(movedSections[1].lines[1], {
+    lyric: "to the place I belong",
+    chords: [{ chord: "G", at: 0 }],
+  });
+  assert.equal(
+    serializeSection(movedSections[1].lines),
+    "Take me home\n[G]to the place I belong",
   );
 });
 
