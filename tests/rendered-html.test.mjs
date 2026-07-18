@@ -1,7 +1,10 @@
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import test from "node:test";
-import { detectChordTimeline } from "../server/analyze.mjs";
+import {
+  buildSections,
+  detectChordTimeline,
+} from "../server/analyze.mjs";
 import {
   AUTO_SCROLL_PIXELS_PER_SECOND,
   getAutoScrollTarget,
@@ -82,6 +85,8 @@ test("ships mutually exclusive sources and a server-side local analysis pipeline
   assert.match(page, /i\.ytimg\.com\/vi/);
   assert.match(page, /ChordDiagram/);
   assert.match(page, /E: \{ frets: \["0", "2", "2", "1", "0", "0"\]/);
+  assert.match(page, /Esus4: \{ frets: \["0", "2", "2", "2", "0", "0"\]/);
+  assert.match(page, /"F#m7": \{ frets: \["2", "4", "2", "2", "2", "2"\]/);
   assert.match(page, /displayMode === "inline"/);
   assert.match(page, /displayMode === "stacked"/);
   assert.match(page, /transposeSteps\?: number/);
@@ -106,6 +111,7 @@ test("ships mutually exclusive sources and a server-side local analysis pipeline
   assert.match(analyzer, /dtype: "q8"/);
   assert.match(analyzer, /CHORD_QUALITIES/);
   assert.match(analyzer, /transitionPenalty/);
+  assert.match(analyzer, /keyCompatibility/);
   assert.match(analyzer, /num_beams: 3/);
   assert.match(analyzer, /estimateTempo/);
   assert.match(analyzer, /detectChordTimeline/);
@@ -206,5 +212,60 @@ test("chord detection simplifies harmony for beginners without losing richer lev
   assert.equal(
     detectChordTimeline(audio, duration, "Intermediate").timeline[0].chord,
     "A7",
+  );
+});
+
+test("chord detection follows a complete beginner progression instead of collapsing it", () => {
+  const sampleRate = 16_000;
+  const chordSeconds = 2;
+  const progression = [
+    ["A", [110, 138.591, 164.814, 220, 277.183, 329.628]],
+    ["F#m", [92.499, 110, 138.591, 184.997, 220, 277.183]],
+    ["E", [82.407, 103.826, 123.471, 164.814, 207.652, 246.942]],
+    ["D", [73.416, 92.499, 110, 146.832, 184.997, 220]],
+  ];
+  const audio = new Float32Array(
+    sampleRate * chordSeconds * progression.length,
+  );
+  progression.forEach(([, frequencies], chordIndex) => {
+    for (let index = 0; index < sampleRate * chordSeconds; index += 1) {
+      for (const frequency of frequencies) {
+        audio[chordIndex * sampleRate * chordSeconds + index] +=
+          Math.sin((2 * Math.PI * frequency * index) / sampleRate) /
+          frequencies.length;
+      }
+    }
+  });
+
+  const detected = detectChordTimeline(
+    audio,
+    chordSeconds * progression.length,
+    "Beginner",
+  ).timeline.map(({ chord }) => chord);
+  assert.deepEqual(detected, progression.map(([chord]) => chord));
+});
+
+test("lyric alignment keeps the active chord and every change inside the line", () => {
+  const sections = buildSections(
+    "one two three four five six seven eight",
+    [{ text: "one two three four five six seven eight", timestamp: [10, 18] }],
+    [
+      { chord: "A", time: 8 },
+      { chord: "D", time: 12 },
+      { chord: "E", time: 14 },
+      { chord: "F#m", time: 16 },
+      { chord: "A", time: 17.5 },
+    ],
+  );
+
+  assert.deepEqual(
+    sections[0].lines[0].chords.map(({ chord }) => chord),
+    ["A", "D", "E", "F#m", "A"],
+  );
+  assert.equal(sections[0].lines[0].chords[0].at, 0);
+  assert.ok(
+    sections[0].lines[0].chords.every(
+      ({ at }) => at >= 0 && at < sections[0].lines[0].lyric.length,
+    ),
   );
 });

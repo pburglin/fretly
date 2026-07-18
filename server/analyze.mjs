@@ -2,6 +2,7 @@ import { spawn } from "node:child_process";
 import { pipeline } from "@huggingface/transformers";
 
 const SAMPLE_RATE = 16_000;
+const CHORD_LEAD_SECONDS = 0.3;
 const PITCHES = ["C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B"];
 const MODEL_ID = "onnx-community/whisper-small.en";
 
@@ -13,24 +14,24 @@ const CHORD_QUALITIES = {
   Intermediate: [
     { suffix: "", intervals: [0, 4, 7], penalty: 0 },
     { suffix: "m", intervals: [0, 3, 7], penalty: 0 },
-    { suffix: "7", intervals: [0, 4, 7, 10], penalty: 0.012 },
-    { suffix: "maj7", intervals: [0, 4, 7, 11], penalty: 0.018 },
-    { suffix: "m7", intervals: [0, 3, 7, 10], penalty: 0.015 },
-    { suffix: "sus2", intervals: [0, 2, 7], penalty: 0.012 },
-    { suffix: "sus4", intervals: [0, 5, 7], penalty: 0.012 },
+    { suffix: "7", intervals: [0, 4, 7, 10], penalty: 0.032 },
+    { suffix: "maj7", intervals: [0, 4, 7, 11], penalty: 0.048 },
+    { suffix: "m7", intervals: [0, 3, 7, 10], penalty: 0.045 },
+    { suffix: "sus2", intervals: [0, 2, 7], penalty: 0.05 },
+    { suffix: "sus4", intervals: [0, 5, 7], penalty: 0.05 },
   ],
   Expert: [
     { suffix: "", intervals: [0, 4, 7], penalty: 0 },
     { suffix: "m", intervals: [0, 3, 7], penalty: 0 },
-    { suffix: "7", intervals: [0, 4, 7, 10], penalty: 0.008 },
-    { suffix: "maj7", intervals: [0, 4, 7, 11], penalty: 0.01 },
-    { suffix: "m7", intervals: [0, 3, 7, 10], penalty: 0.01 },
-    { suffix: "sus2", intervals: [0, 2, 7], penalty: 0.008 },
-    { suffix: "sus4", intervals: [0, 5, 7], penalty: 0.008 },
-    { suffix: "6", intervals: [0, 4, 7, 9], penalty: 0.016 },
-    { suffix: "m6", intervals: [0, 3, 7, 9], penalty: 0.018 },
-    { suffix: "dim", intervals: [0, 3, 6], penalty: 0.022 },
-    { suffix: "m7b5", intervals: [0, 3, 6, 10], penalty: 0.024 },
+    { suffix: "7", intervals: [0, 4, 7, 10], penalty: 0.018 },
+    { suffix: "maj7", intervals: [0, 4, 7, 11], penalty: 0.028 },
+    { suffix: "m7", intervals: [0, 3, 7, 10], penalty: 0.026 },
+    { suffix: "sus2", intervals: [0, 2, 7], penalty: 0.032 },
+    { suffix: "sus4", intervals: [0, 5, 7], penalty: 0.032 },
+    { suffix: "6", intervals: [0, 4, 7, 9], penalty: 0.034 },
+    { suffix: "m6", intervals: [0, 3, 7, 9], penalty: 0.036 },
+    { suffix: "dim", intervals: [0, 3, 6], penalty: 0.04 },
+    { suffix: "m7b5", intervals: [0, 3, 6, 10], penalty: 0.044 },
   ],
 };
 
@@ -42,8 +43,29 @@ const MINOR_KEY_PROFILE = [
   6.33, 2.68, 3.52, 5.38, 2.6, 3.53,
   2.54, 4.75, 3.98, 2.69, 3.34, 3.17,
 ];
+const KEY_CHORD_FAMILIES = {
+  major: {
+    0: ["major"],
+    2: ["minor"],
+    4: ["minor"],
+    5: ["major"],
+    7: ["major"],
+    9: ["minor"],
+    11: ["diminished"],
+  },
+  minor: {
+    0: ["minor"],
+    2: ["diminished"],
+    3: ["major"],
+    5: ["minor"],
+    7: ["minor", "major"],
+    8: ["major"],
+    10: ["major"],
+  },
+};
 
 let transcriberPromise;
+const hannWindows = new Map();
 
 function runForBuffer(command, args) {
   return new Promise((resolve, reject) => {
@@ -142,10 +164,19 @@ function estimateTempo(audio) {
 
 function goertzel(audio, start, length, frequency) {
   const coefficient = 2 * Math.cos((2 * Math.PI * frequency) / SAMPLE_RATE);
+  let window = hannWindows.get(length);
+  if (!window) {
+    window = Float64Array.from(
+      { length },
+      (_, index) =>
+        0.5 - 0.5 * Math.cos((2 * Math.PI * index) / Math.max(1, length - 1)),
+    );
+    hannWindows.set(length, window);
+  }
   let previous = 0;
   let previousPrevious = 0;
   for (let index = 0; index < length; index += 1) {
-    const sample = audio[start + index] ?? 0;
+    const sample = (audio[start + index] ?? 0) * window[index];
     const current = sample + coefficient * previous - previousPrevious;
     previousPrevious = previous;
     previous = current;
@@ -160,7 +191,8 @@ function goertzel(audio, start, length, frequency) {
 function segmentChroma(audio, segmentStart, segmentSeconds) {
   const windowLength = Math.min(4096, audio.length);
   const chroma = new Float64Array(12);
-  const offsets = [0.2, 0.5, 0.8];
+  const bassChroma = new Float64Array(12);
+  const offsets = [0.16, 0.39, 0.62, 0.85];
 
   for (const offset of offsets) {
     const center = Math.floor(
@@ -170,25 +202,32 @@ function segmentChroma(audio, segmentStart, segmentSeconds) {
       0,
       Math.min(audio.length - windowLength, center - windowLength / 2),
     );
-    for (let midi = 40; midi <= 83; midi += 1) {
+    for (let midi = 40; midi <= 76; midi += 1) {
       const frequency = 440 * 2 ** ((midi - 69) / 12);
       const power = goertzel(audio, start, windowLength, frequency);
-      chroma[midi % 12] += Math.log1p(Math.max(0, power));
+      const amplitude =
+        (2 * Math.sqrt(Math.max(0, power))) / Math.max(1, windowLength);
+      const compressed = Math.sqrt(amplitude);
+      const octaveWeight = 1 / (1 + Math.max(0, midi - 52) * 0.035);
+      chroma[midi % 12] += compressed * octaveWeight;
+      if (midi <= 52) bassChroma[midi % 12] += compressed;
     }
   }
 
-  const floor = Math.min(...chroma);
-  let total = 0;
-  for (let index = 0; index < chroma.length; index += 1) {
-    chroma[index] = Math.max(0, chroma[index] - floor * 0.55);
-    total += chroma[index];
-  }
-  if (total) {
-    for (let index = 0; index < chroma.length; index += 1) {
-      chroma[index] /= total;
+  for (const profile of [chroma, bassChroma]) {
+    const floor = Math.min(...profile);
+    let total = 0;
+    for (let index = 0; index < profile.length; index += 1) {
+      profile[index] = Math.max(0, profile[index] - floor * 0.7);
+      total += profile[index];
+    }
+    if (total) {
+      for (let index = 0; index < profile.length; index += 1) {
+        profile[index] /= total;
+      }
     }
   }
-  return chroma;
+  return { chroma, bassChroma };
 }
 
 function buildChordStates(skill) {
@@ -203,7 +242,7 @@ function buildChordStates(skill) {
   );
 }
 
-function scoreChord(chroma, state) {
+function scoreChord(chroma, bassChroma, state) {
   const chordTones = new Set(
     state.intervals.map((interval) => (state.root + interval) % 12),
   );
@@ -214,10 +253,14 @@ function scoreChord(chroma, state) {
     else outside += chroma[pitch];
   }
   const rootStrength = chroma[state.root];
+  const bassRootStrength = bassChroma[state.root];
+  const bassFifthStrength = bassChroma[(state.root + 7) % 12];
   return (
     inside / Math.sqrt(state.intervals.length) +
-    rootStrength * 0.24 -
-    outside * 0.13 -
+    rootStrength * 0.18 +
+    bassRootStrength * 0.24 +
+    bassFifthStrength * 0.035 -
+    outside * 0.16 -
     state.penalty
   );
 }
@@ -239,20 +282,48 @@ function estimateKey(overallChroma) {
   return `${PITCHES[best.root]} ${best.mode}`;
 }
 
+function chordFamily(state) {
+  const suffix = state.name.slice(PITCHES[state.root].length);
+  if (suffix === "dim" || suffix === "m7b5") return "diminished";
+  if (suffix.startsWith("m") && !suffix.startsWith("maj")) return "minor";
+  return "major";
+}
+
+function keyCompatibility(state, key, skill) {
+  const [keyName, mode] = key.split(" ");
+  const keyRoot = PITCHES.indexOf(keyName);
+  if (keyRoot < 0) return 0;
+  const degree = (state.root - keyRoot + 12) % 12;
+  const expected =
+    (KEY_CHORD_FAMILIES[mode] ?? KEY_CHORD_FAMILIES.major)[degree];
+  const strength =
+    skill === "Beginner" ? 1 : skill === "Intermediate" ? 0.72 : 0.42;
+  if (!expected) return -0.012 * strength;
+  return expected.includes(chordFamily(state))
+    ? 0.018 * strength
+    : -0.045 * strength;
+}
+
 export function detectChordTimeline(audio, duration, skill) {
-  const segmentSeconds = 1.5;
+  const segmentSeconds = 0.75;
   const states = buildChordStates(skill);
   const frames = [];
   const overallChroma = new Float64Array(12);
 
   for (let time = 0; time < duration; time += segmentSeconds) {
-    const chroma = segmentChroma(audio, time, segmentSeconds);
+    const { chroma, bassChroma } = segmentChroma(
+      audio,
+      time,
+      segmentSeconds,
+    );
     for (let pitch = 0; pitch < 12; pitch += 1) {
       overallChroma[pitch] += chroma[pitch];
     }
     frames.push({
       time,
-      emissions: states.map((state) => scoreChord(chroma, state)),
+      emissions: states.map((state) =>
+        scoreChord(chroma, bassChroma, state),
+      ),
     });
   }
 
@@ -260,7 +331,21 @@ export function detectChordTimeline(audio, duration, skill) {
     return { timeline: [{ chord: "C", time: 0 }], key: "C major" };
   }
 
-  const transitionPenalty = skill === "Beginner" ? 0.11 : 0.095;
+  const key = estimateKey(overallChroma);
+  for (const frame of frames) {
+    for (let stateIndex = 0; stateIndex < states.length; stateIndex += 1) {
+      frame.emissions[stateIndex] += keyCompatibility(
+        states[stateIndex],
+        key,
+        skill,
+      );
+    }
+  }
+
+  // The previous penalty was larger than most real emission differences, so
+  // the path often stayed on one chord through an entire verse. This still
+  // rejects isolated noisy frames while allowing one- and two-beat changes.
+  const transitionPenalty = skill === "Beginner" ? 0.026 : 0.021;
   let previousScores = [...frames[0].emissions];
   const backPointers = [];
 
@@ -301,7 +386,7 @@ export function detectChordTimeline(audio, duration, skill) {
     }
   }
 
-  return { timeline, key: estimateKey(overallChroma) };
+  return { timeline, key };
 }
 
 function normalizedWords(text, chunks) {
@@ -350,7 +435,7 @@ function cleanTranscript(text) {
     .trim();
 }
 
-function buildSections(text, chunks, chordTimeline) {
+export function buildSections(text, chunks, chordTimeline) {
   const cleanedText = cleanTranscript(text);
   const cleanedChunks = chunks?.map((chunk) => ({
     ...chunk,
@@ -380,24 +465,44 @@ function buildSections(text, chunks, chordTimeline) {
       .replace(/\s+([,.!?])/g, "$1");
     const start = group[0].start;
     const end = group.at(-1).end;
-    const changes = chordTimeline.filter(
-      (change) => change.time >= start && change.time <= end,
-    );
-    const fallback =
-      chordTimeline.filter((change) => change.time <= start).at(-1) ??
+    // Accompaniment changes usually land just before the sung word. Looking
+    // slightly ahead prevents the previous bar's chord from being printed on
+    // the first word of the new lyric line.
+    const activeAtStart =
+      chordTimeline
+        .filter((change) => change.time <= start + CHORD_LEAD_SECONDS)
+        .at(-1) ??
       chordTimeline[0];
-    const relevant = changes.length ? changes : fallback ? [fallback] : [];
-    const chords = relevant.slice(0, 3).map((change) => ({
+    const changes = chordTimeline.filter(
+      (change) =>
+        change.time > start + CHORD_LEAD_SECONDS + 0.05 &&
+        change.time <= end + CHORD_LEAD_SECONDS,
+    );
+    const relevant = [];
+    for (const change of [
+      ...(activeAtStart
+        ? [{ chord: activeAtStart.chord, time: start }]
+        : []),
+      ...changes,
+    ]) {
+      if (relevant.at(-1)?.chord !== change.chord) relevant.push(change);
+    }
+    const chords = relevant.map((change, changeIndex) => ({
       chord: change.chord,
-      at: Math.round(
-        Math.max(
-          0,
-          Math.min(
-            lyric.length - 1,
-            ((change.time - start) / Math.max(0.1, end - start)) * lyric.length,
-          ),
-        ),
-      ),
+      at:
+        changeIndex === 0
+          ? 0
+          : Math.round(
+              Math.max(
+                0,
+                Math.min(
+                  lyric.length - 1,
+                  ((change.time - CHORD_LEAD_SECONDS - start) /
+                    Math.max(0.1, end - start)) *
+                    lyric.length,
+                ),
+              ),
+            ),
     }));
     lines.push({ lyric, chords });
   }
