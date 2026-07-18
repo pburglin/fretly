@@ -48,6 +48,7 @@ type ServerAnalysisResponse = {
 
 const STORAGE_KEY = "fretly-song-archive-v1";
 const SCROLL_SPEED_KEY = "fretly-auto-scroll-speed-v1";
+const DISPLAY_MODE_KEY = "fretly-chord-display-mode-v1";
 const LOCAL_API_URL = "http://127.0.0.1:8788";
 
 const CHORD_FINGERINGS: Record<string, { frets: string[]; fingers: number[] }> = {
@@ -289,6 +290,10 @@ export default function Home() {
     }
     const savedSpeed = Number(window.localStorage.getItem(SCROLL_SPEED_KEY));
     if (savedSpeed >= 1 && savedSpeed <= 5) setAutoScrollSpeed(savedSpeed);
+    const savedDisplayMode = window.localStorage.getItem(DISPLAY_MODE_KEY);
+    if (savedDisplayMode === "inline" || savedDisplayMode === "stacked") {
+      setDisplayMode(savedDisplayMode);
+    }
   }, []);
 
   useEffect(() => {
@@ -298,6 +303,10 @@ export default function Home() {
   useEffect(() => {
     window.localStorage.setItem(SCROLL_SPEED_KEY, String(autoScrollSpeed));
   }, [autoScrollSpeed]);
+
+  useEffect(() => {
+    window.localStorage.setItem(DISPLAY_MODE_KEY, displayMode);
+  }, [displayMode]);
 
   useEffect(() => {
     if (!autoScrollOn || !selectedId) return;

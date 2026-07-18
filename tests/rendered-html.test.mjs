@@ -69,6 +69,9 @@ test("ships mutually exclusive sources and a server-side local analysis pipeline
   assert.doesNotMatch(page, /decodeAudioData|analysis\.worker/);
   assert.match(page, /window\.localStorage\.getItem\(STORAGE_KEY\)/);
   assert.match(page, /window\.localStorage\.setItem\(STORAGE_KEY/);
+  assert.match(page, /DISPLAY_MODE_KEY/);
+  assert.match(page, /savedDisplayMode === "inline" \|\| savedDisplayMode === "stacked"/);
+  assert.match(page, /window\.localStorage\.setItem\(DISPLAY_MODE_KEY, displayMode\)/);
   assert.match(page, /youtube\.com\/embed/);
   assert.match(page, /i\.ytimg\.com\/vi/);
   assert.match(page, /ChordDiagram/);
