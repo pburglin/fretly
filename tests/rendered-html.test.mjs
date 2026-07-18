@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import test from "node:test";
+import { transposeChord, transposeKey, transposeLabel } from "../app/music.ts";
 
 async function render() {
   const workerUrl = new URL("../dist/server/index.js", import.meta.url);
@@ -42,10 +43,11 @@ test("server-renders the complete Fretly intake experience", async () => {
 });
 
 test("ships real browser-local analysis, archive, playback, and chord-sheet controls", async () => {
-  const [page, worker, layout, packageJson] = await Promise.all([
+  const [page, worker, layout, styles, packageJson] = await Promise.all([
     readFile(new URL("../app/page.tsx", import.meta.url), "utf8"),
     readFile(new URL("../app/analysis.worker.ts", import.meta.url), "utf8"),
     readFile(new URL("../app/layout.tsx", import.meta.url), "utf8"),
+    readFile(new URL("../app/globals.css", import.meta.url), "utf8"),
     readFile(new URL("../package.json", import.meta.url), "utf8"),
   ]);
 
@@ -60,6 +62,14 @@ test("ships real browser-local analysis, archive, playback, and chord-sheet cont
   assert.match(page, /ChordDiagram/);
   assert.match(page, /displayMode === "inline"/);
   assert.match(page, /displayMode === "stacked"/);
+  assert.match(page, /transposeSteps\?: number/);
+  assert.match(page, /setSongTranspose/);
+  assert.match(page, /requestAnimationFrame/);
+  assert.match(page, /aria-label="Auto-scroll speed"/);
+  assert.match(page, /className="chord-tooltip"/);
+  assert.match(page, /window\.print\(\)/);
+  assert.match(styles, /@media print/);
+  assert.match(styles, /\.chord-reference:hover \.chord-tooltip/);
   assert.match(worker, /automatic-speech-recognition/);
   assert.match(worker, /onnx-community\/whisper-tiny/);
   assert.match(worker, /estimateTempo/);
@@ -71,4 +81,14 @@ test("ships real browser-local analysis, archive, playback, and chord-sheet cont
   assert.match(layout, /openGraph:/);
   assert.match(layout, /twitter:/);
   assert.doesNotMatch(packageJson, /react-loading-skeleton/);
+});
+
+test("transposes simple, extended, and slash chords without changing their quality", () => {
+  assert.equal(transposeChord("C", 2), "D");
+  assert.equal(transposeChord("Am7", -2), "Gm7");
+  assert.equal(transposeChord("D/F#", 2), "E/G#");
+  assert.equal(transposeChord("Bbmaj9", 1), "Bmaj9");
+  assert.equal(transposeKey("F# major", -1), "F major");
+  assert.equal(transposeLabel(0), "Original");
+  assert.equal(transposeLabel(3), "+3 semitones");
 });

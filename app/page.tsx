@@ -1,6 +1,7 @@
 "use client";
 
-import { FormEvent, useEffect, useMemo, useState } from "react";
+import { FormEvent, useEffect, useMemo, useRef, useState } from "react";
+import { transposeChord, transposeKey, transposeLabel } from "./music";
 
 type SkillLevel = "Beginner" | "Intermediate" | "Expert";
 type DisplayMode = "inline" | "stacked";
@@ -22,6 +23,7 @@ type Song = {
   chords: string[];
   sections: { label: string; lines: LyricLine[] }[];
   processedAt: string;
+  transposeSteps?: number;
 };
 
 type AnalysisResult = Pick<Song, "bpm" | "key" | "chords" | "sections"> & {
@@ -29,6 +31,7 @@ type AnalysisResult = Pick<Song, "bpm" | "key" | "chords" | "sections"> & {
 };
 
 const STORAGE_KEY = "fretly-song-archive-v1";
+const SCROLL_SPEED_KEY = "fretly-auto-scroll-speed-v1";
 
 const CHORD_FINGERINGS: Record<string, { frets: string[]; fingers: number[] }> = {
   C: { frets: ["x", "3", "2", "0", "1", "0"], fingers: [0, 3, 2, 0, 1, 0] },
@@ -115,7 +118,15 @@ function generatedFingering(chord: string) {
   };
 }
 
-function ChordDiagram({ chord }: { chord: string }) {
+function ChordDiagram({
+  chord,
+  originalChord,
+  compact = false,
+}: {
+  chord: string;
+  originalChord?: string;
+  compact?: boolean;
+}) {
   const simpleChord = chord.replace(/(maj9|m11|add9|m7)$/, (suffix) =>
     suffix === "m11" || suffix === "m7" ? "m" : "",
   );
@@ -128,16 +139,19 @@ function ChordDiagram({ chord }: { chord: string }) {
     .map(Number);
   const baseFret = Math.max(1, Math.min(...numericFrets));
   return (
-    <div className="chord-card" aria-label={`${chord} chord diagram`}>
+    <span className={`chord-card ${compact ? "compact" : ""}`} aria-label={`${chord} chord diagram`}>
       <strong>{chord}</strong>
-      <div className="fretboard">
-        <div className={`nut ${baseFret > 1 ? "shifted" : ""}`} />
+      {originalChord && originalChord !== chord && (
+        <small className="original-chord">Original {originalChord}</small>
+      )}
+      <span className="fretboard">
+        <span className={`nut ${baseFret > 1 ? "shifted" : ""}`} />
         {baseFret > 1 && <span className="base-fret">{baseFret}fr</span>}
         {Array.from({ length: 5 }).map((_, row) => (
-          <div className="fret-line" key={row} style={{ top: 14 + row * 17 }} />
+          <span className="fret-line" key={row} style={{ top: 14 + row * 17 }} />
         ))}
         {Array.from({ length: 6 }).map((_, string) => (
-          <div className="string-line" key={string} style={{ left: 9 + string * 14 }} />
+          <span className="string-line" key={string} style={{ left: 9 + string * 14 }} />
         ))}
         {fingering.frets.map((fret, string) =>
           fret === "x" || fret === "0" ? (
@@ -161,21 +175,51 @@ function ChordDiagram({ chord }: { chord: string }) {
             </span>
           ),
         )}
-      </div>
-    </div>
+      </span>
+    </span>
   );
 }
 
-function InlineLine({ line }: { line: LyricLine }) {
+function ChordReference({
+  chord,
+  originalChord,
+  className = "",
+}: {
+  chord: string;
+  originalChord: string;
+  className?: string;
+}) {
+  return (
+    <span
+      className={`chord-reference ${className}`}
+      tabIndex={0}
+      aria-label={`${chord} chord${chord !== originalChord ? `, originally ${originalChord}` : ""}`}
+    >
+      <span className="chord-reference-label">{chord}</span>
+      <span className="chord-tooltip" role="tooltip">
+        <ChordDiagram
+          chord={chord}
+          originalChord={chord !== originalChord ? originalChord : undefined}
+          compact
+        />
+      </span>
+    </span>
+  );
+}
+
+function InlineLine({ line, transposeSteps }: { line: LyricLine; transposeSteps: number }) {
   const elements: React.ReactNode[] = [];
   let cursor = 0;
   line.chords.forEach((change, index) => {
     const at = Math.max(cursor, Math.min(change.at, line.lyric.length));
     if (at > cursor) elements.push(line.lyric.slice(cursor, at));
     elements.push(
-      <span className="inline-chord" key={`${change.chord}-${index}`}>
-        {change.chord}
-      </span>,
+      <ChordReference
+        chord={transposeChord(change.chord, transposeSteps)}
+        originalChord={change.chord}
+        className="inline-chord"
+        key={`${change.chord}-${index}`}
+      />,
     );
     cursor = at;
   });
@@ -183,16 +227,24 @@ function InlineLine({ line }: { line: LyricLine }) {
   return <p className="inline-line">{elements}</p>;
 }
 
-function StackedLine({ line }: { line: LyricLine }) {
-  const chordLine = Array(Math.max(line.lyric.length + 8, 48)).fill(" ");
-  line.chords.forEach(({ chord, at }) => {
-    chord.split("").forEach((character, offset) => {
-      if (at + offset < chordLine.length) chordLine[at + offset] = character;
-    });
-  });
+function StackedLine({ line, transposeSteps }: { line: LyricLine; transposeSteps: number }) {
+  const rowLength = Math.max(line.lyric.length + 8, 48);
   return (
     <div className="stacked-line">
-      <div className="chord-row">{chordLine.join("")}</div>
+      <div className="chord-row" style={{ minWidth: `${rowLength}ch` }}>
+        {line.chords.map((change, index) => (
+          <span
+            className="stacked-chord-position"
+            style={{ left: `${Math.min(change.at, rowLength - 6)}ch` }}
+            key={`${change.chord}-${index}`}
+          >
+            <ChordReference
+              chord={transposeChord(change.chord, transposeSteps)}
+              originalChord={change.chord}
+            />
+          </span>
+        ))}
+      </div>
       <div className="lyric-row">{line.lyric}</div>
     </div>
   );
@@ -212,12 +264,18 @@ export default function Home() {
   const [playerOpen, setPlayerOpen] = useState(false);
   const [search, setSearch] = useState("");
   const [archiveOpen, setArchiveOpen] = useState(true);
+  const [autoScrollOn, setAutoScrollOn] = useState(false);
+  const [autoScrollSpeed, setAutoScrollSpeed] = useState(3);
+  const scrollFrame = useRef<number | null>(null);
 
   useEffect(() => {
     const saved = window.localStorage.getItem(STORAGE_KEY);
     if (saved) {
       try {
-        const parsed = JSON.parse(saved) as Song[];
+        const parsed = (JSON.parse(saved) as Song[]).map((song) => ({
+          ...song,
+          transposeSteps: song.transposeSteps ?? 0,
+        }));
         setSongs(parsed);
         const hashId = window.location.hash.replace("#song=", "");
         if (parsed.some((song) => song.id === hashId)) setSelectedId(hashId);
@@ -225,13 +283,43 @@ export default function Home() {
         window.localStorage.removeItem(STORAGE_KEY);
       }
     }
+    const savedSpeed = Number(window.localStorage.getItem(SCROLL_SPEED_KEY));
+    if (savedSpeed >= 1 && savedSpeed <= 5) setAutoScrollSpeed(savedSpeed);
   }, []);
 
   useEffect(() => {
     if (songs.length) window.localStorage.setItem(STORAGE_KEY, JSON.stringify(songs));
   }, [songs]);
 
+  useEffect(() => {
+    window.localStorage.setItem(SCROLL_SPEED_KEY, String(autoScrollSpeed));
+  }, [autoScrollSpeed]);
+
+  useEffect(() => {
+    if (!autoScrollOn || !selectedId) return;
+    let previous = performance.now();
+    const pixelsPerSecond = 14 + autoScrollSpeed * 18;
+    const tick = (now: number) => {
+      const elapsed = Math.min(50, now - previous);
+      previous = now;
+      window.scrollBy({ top: (pixelsPerSecond * elapsed) / 1000, behavior: "auto" });
+      const atEnd =
+        window.scrollY + window.innerHeight >=
+        document.documentElement.scrollHeight - 4;
+      if (atEnd) {
+        setAutoScrollOn(false);
+        return;
+      }
+      scrollFrame.current = window.requestAnimationFrame(tick);
+    };
+    scrollFrame.current = window.requestAnimationFrame(tick);
+    return () => {
+      if (scrollFrame.current !== null) window.cancelAnimationFrame(scrollFrame.current);
+    };
+  }, [autoScrollOn, autoScrollSpeed, selectedId]);
+
   const selectedSong = songs.find((song) => song.id === selectedId) ?? null;
+  const transposeSteps = selectedSong?.transposeSteps ?? 0;
   const filteredSongs = useMemo(
     () =>
       songs.filter((song) =>
@@ -299,6 +387,7 @@ export default function Home() {
               chords: result.chords,
               sections: result.sections,
               processedAt: new Date().toISOString(),
+              transposeSteps: 0,
             };
             setProgress(100);
             setAnalysisStatus("Chord sheet ready");
@@ -343,6 +432,7 @@ export default function Home() {
   const openSong = (id: string) => {
     setSelectedId(id);
     setPlayerOpen(false);
+    setAutoScrollOn(false);
     window.location.hash = `song=${id}`;
     window.scrollTo({ top: 0, behavior: "smooth" });
   };
@@ -350,6 +440,7 @@ export default function Home() {
   const newAnalysis = () => {
     setSelectedId(null);
     setPlayerOpen(false);
+    setAutoScrollOn(false);
     window.history.replaceState(null, "", window.location.pathname);
   };
 
@@ -358,6 +449,16 @@ export default function Home() {
     setSongs(next);
     if (selectedId === id) newAnalysis();
     if (!next.length) window.localStorage.removeItem(STORAGE_KEY);
+  };
+
+  const setSongTranspose = (steps: number) => {
+    if (!selectedSong) return;
+    const clamped = Math.max(-11, Math.min(11, steps));
+    setSongs((current) =>
+      current.map((song) =>
+        song.id === selectedSong.id ? { ...song, transposeSteps: clamped } : song,
+      ),
+    );
   };
 
   return (
@@ -418,7 +519,13 @@ export default function Home() {
                         <span>
                           <strong>{song.title}</strong>
                           <small>{song.artist}</small>
-                          <em>{song.skill} · {song.key.replace(" major", "")}</em>
+                          <em>
+                            {song.skill} ·{" "}
+                            {transposeKey(song.key, song.transposeSteps ?? 0).replace(" major", "")}
+                            {(song.transposeSteps ?? 0) !== 0
+                              ? ` · original ${song.key.replace(" major", "")}`
+                              : ""}
+                          </em>
                         </span>
                       </button>
                       <button
@@ -560,7 +667,14 @@ export default function Home() {
                   <h1>{selectedSong.title}</h1>
                   <p>{selectedSong.artist}</p>
                   <div className="song-stats">
-                    <span><small>KEY</small><strong>{selectedSong.key.replace(" major", "")}</strong></span>
+                    <span>
+                      <small>PLAYING KEY</small>
+                      <strong>{transposeKey(selectedSong.key, transposeSteps).replace(" major", "")}</strong>
+                    </span>
+                    <span>
+                      <small>ORIGINAL KEY</small>
+                      <strong>{selectedSong.key.replace(" major", "")}</strong>
+                    </span>
                     <span><small>TEMPO</small><strong>{selectedSong.bpm} <i>BPM</i></strong></span>
                     <span><small>LEVEL</small><strong>{selectedSong.skill}</strong></span>
                   </div>
@@ -578,13 +692,93 @@ export default function Home() {
                 </div>
               )}
 
+              <section className="practice-controls" aria-label="Practice controls">
+                <div className="practice-control transpose-control">
+                  <span className="control-icon">♮</span>
+                  <div className="control-copy">
+                    <span className="eyebrow">Transpose</span>
+                    <strong>{transposeLabel(transposeSteps)}</strong>
+                    <small>
+                      Original {selectedSong.key.replace(" major", "")} · Playing{" "}
+                      {transposeKey(selectedSong.key, transposeSteps).replace(" major", "")}
+                    </small>
+                  </div>
+                  <div className="stepper" aria-label="Transpose chord sheet">
+                    <button
+                      onClick={() => setSongTranspose(transposeSteps - 1)}
+                      disabled={transposeSteps <= -11}
+                      aria-label="Transpose down one semitone"
+                    >
+                      −
+                    </button>
+                    <button
+                      className="reset-transpose"
+                      onClick={() => setSongTranspose(0)}
+                      disabled={transposeSteps === 0}
+                    >
+                      Reset
+                    </button>
+                    <button
+                      onClick={() => setSongTranspose(transposeSteps + 1)}
+                      disabled={transposeSteps >= 11}
+                      aria-label="Transpose up one semitone"
+                    >
+                      +
+                    </button>
+                  </div>
+                </div>
+
+                <div className={`practice-control scroll-control ${autoScrollOn ? "active" : ""}`}>
+                  <span className="control-icon">↧</span>
+                  <div className="control-copy">
+                    <span className="eyebrow">Hands-free</span>
+                    <strong>Auto-scroll</strong>
+                    <label>
+                      <span>Speed</span>
+                      <input
+                        type="range"
+                        min="1"
+                        max="5"
+                        step="1"
+                        value={autoScrollSpeed}
+                        onChange={(event) => setAutoScrollSpeed(Number(event.target.value))}
+                        aria-label="Auto-scroll speed"
+                      />
+                      <b>{autoScrollSpeed}/5</b>
+                    </label>
+                  </div>
+                  <button
+                    className="scroll-toggle"
+                    onClick={() => setAutoScrollOn((value) => !value)}
+                    aria-pressed={autoScrollOn}
+                  >
+                    {autoScrollOn ? "Pause" : "Start"}
+                  </button>
+                </div>
+
+                <button className="print-control" onClick={() => window.print()}>
+                  <span>▧</span>
+                  <strong>Print song</strong>
+                  <small>Details, shapes & sheet</small>
+                </button>
+              </section>
+
               <section className="chord-overview">
                 <div className="section-heading">
                   <div><span className="eyebrow">Chord shapes</span><h2>Your chord palette</h2></div>
                   <span className="chord-count">{selectedSong.chords.length} chords</span>
                 </div>
                 <div className="chord-grid">
-                  {selectedSong.chords.map((chord) => <ChordDiagram chord={chord} key={chord} />)}
+                  {selectedSong.chords.map((originalChord) => {
+                    const chord = transposeChord(originalChord, transposeSteps);
+                    return (
+                      <ChordDiagram
+                        chord={chord}
+                        originalChord={transposeSteps ? originalChord : undefined}
+                        key={originalChord}
+                      />
+                    );
+                  })}
                 </div>
               </section>
 
@@ -614,9 +808,9 @@ export default function Home() {
                       <h3>{section.label}</h3>
                       {section.lines.map((line, index) =>
                         displayMode === "inline" ? (
-                          <InlineLine line={line} key={index} />
+                          <InlineLine line={line} transposeSteps={transposeSteps} key={index} />
                         ) : (
-                          <StackedLine line={line} key={index} />
+                          <StackedLine line={line} transposeSteps={transposeSteps} key={index} />
                         ),
                       )}
                     </div>
