@@ -24,24 +24,11 @@ type Song = {
   processedAt: string;
 };
 
-const STORAGE_KEY = "fretly-song-archive-v1";
-
-const ARRANGEMENTS: Record<
-  SkillLevel,
-  { key: string; bpm: number; chords: string[] }
-> = {
-  Beginner: { key: "C major", bpm: 92, chords: ["C", "G", "Am", "F"] },
-  Intermediate: {
-    key: "G major",
-    bpm: 96,
-    chords: ["G", "D/F#", "Em7", "Cadd9", "Am7"],
-  },
-  Expert: {
-    key: "E major",
-    bpm: 98,
-    chords: ["Emaj9", "B/D#", "C#m11", "Amaj7", "F#m9"],
-  },
+type AnalysisResult = Pick<Song, "bpm" | "key" | "chords" | "sections"> & {
+  transcript: string;
 };
+
+const STORAGE_KEY = "fretly-song-archive-v1";
 
 const CHORD_FINGERINGS: Record<string, { frets: string[]; fingers: number[] }> = {
   C: { frets: ["x", "3", "2", "0", "1", "0"], fingers: [0, 3, 2, 0, 1, 0] },
@@ -59,12 +46,10 @@ const CHORD_FINGERINGS: Record<string, { frets: string[]; fingers: number[] }> =
   "F#m9": { frets: ["2", "4", "2", "2", "2", "4"], fingers: [1, 3, 1, 1, 1, 4] },
 };
 
-const LOCAL_TITLES = [
-  ["Midnight on the Open Road", "The Local Tones"],
-  ["Paper Satellites", "Northbound Radio"],
-  ["When the Streetlights Bloom", "Harbor & Pine"],
-  ["Golden Hour Again", "Juniper Park"],
-];
+const PITCH_INDEX: Record<string, number> = {
+  C: 0, "C#": 1, D: 2, "D#": 3, E: 4, F: 5,
+  "F#": 6, G: 7, "G#": 8, A: 9, "A#": 10, B: 11,
+};
 
 function getVideoId(value: string) {
   try {
@@ -80,124 +65,74 @@ function getVideoId(value: string) {
   }
 }
 
-function buildSong(url: string, skill: SkillLevel): Song {
-  const videoId = getVideoId(url);
-  const code = [...videoId].reduce((sum, character) => sum + character.charCodeAt(0), 0);
-  const [title, artist] = LOCAL_TITLES[code % LOCAL_TITLES.length];
-  const arrangement = ARRANGEMENTS[skill];
-  const [one, two, three, four, five = one] = arrangement.chords;
+function titleFromFile(fileName: string) {
+  return fileName
+    .replace(/\.[^.]+$/, "")
+    .replace(/[_-]+/g, " ")
+    .replace(/\s+/g, " ")
+    .trim() || "Untitled song";
+}
 
+function resampleTo16k(buffer: AudioBuffer) {
+  const sourceLength = buffer.length;
+  const channels = buffer.numberOfChannels;
+  const targetLength = Math.floor((sourceLength * 16000) / buffer.sampleRate);
+  const mono = new Float32Array(targetLength);
+  for (let index = 0; index < targetLength; index += 1) {
+    const sourcePosition = (index * buffer.sampleRate) / 16000;
+    const left = Math.floor(sourcePosition);
+    const right = Math.min(sourceLength - 1, left + 1);
+    const mix = sourcePosition - left;
+    let sample = 0;
+    for (let channel = 0; channel < channels; channel += 1) {
+      const data = buffer.getChannelData(channel);
+      sample += data[left] * (1 - mix) + data[right] * mix;
+    }
+    mono[index] = sample / channels;
+  }
+  return mono;
+}
+
+function generatedFingering(chord: string) {
+  const rootMatch = chord.match(/^[A-G]#?/);
+  const root = rootMatch?.[0] ?? "C";
+  const rootIndex = PITCH_INDEX[root] ?? 0;
+  const minor = chord.includes("m") && !chord.includes("maj");
+  const eShapeFret = (rootIndex - PITCH_INDEX.E + 12) % 12 || 12;
+  const aShapeFret = (rootIndex - PITCH_INDEX.A + 12) % 12 || 12;
+  const useEShape = eShapeFret <= aShapeFret;
+  const fret = useEShape ? eShapeFret : aShapeFret;
+  const values = useEShape
+    ? minor
+      ? [fret, fret + 2, fret + 2, fret, fret, fret]
+      : [fret, fret + 2, fret + 2, fret + 1, fret, fret]
+    : minor
+      ? ["x", fret, fret + 2, fret + 2, fret + 1, fret]
+      : ["x", fret, fret + 2, fret + 2, fret + 2, fret];
   return {
-    id: `${videoId}-${skill.toLowerCase()}-${Date.now()}`,
-    videoId,
-    youtubeUrl: url,
-    title,
-    artist,
-    key: arrangement.key,
-    bpm: arrangement.bpm,
-    skill,
-    chords: arrangement.chords,
-    processedAt: new Date().toISOString(),
-    sections: [
-      {
-        label: "Verse 1",
-        lines: [
-          {
-            lyric: "Windows down, the evening hums our name",
-            chords: [
-              { chord: one, at: 0 },
-              { chord: two, at: 23 },
-            ],
-          },
-          {
-            lyric: "Every mile keeps turning out the same",
-            chords: [
-              { chord: three, at: 0 },
-              { chord: four, at: 20 },
-            ],
-          },
-          {
-            lyric: "I can see the skyline start to glow",
-            chords: [
-              { chord: one, at: 0 },
-              { chord: two, at: 18 },
-            ],
-          },
-          {
-            lyric: "Maybe all we need is this old road",
-            chords: [
-              { chord: four, at: 0 },
-              { chord: two, at: 17 },
-            ],
-          },
-        ],
-      },
-      {
-        label: "Chorus",
-        lines: [
-          {
-            lyric: "Hold on, we are closer than we know",
-            chords: [
-              { chord: one, at: 0 },
-              { chord: two, at: 12 },
-              { chord: three, at: 25 },
-            ],
-          },
-          {
-            lyric: "Heartbeats keeping time beneath the radio",
-            chords: [
-              { chord: four, at: 0 },
-              { chord: one, at: 18 },
-              { chord: two, at: 31 },
-            ],
-          },
-          {
-            lyric: "Sing it like the night will never end",
-            chords: [
-              { chord: three, at: 0 },
-              { chord: five, at: 17 },
-            ],
-          },
-          {
-            lyric: "Turn around and start it up again",
-            chords: [
-              { chord: four, at: 0 },
-              { chord: two, at: 16 },
-              { chord: one, at: 27 },
-            ],
-          },
-        ],
-      },
-      {
-        label: "Verse 2",
-        lines: [
-          {
-            lyric: "Morning finds us somewhere past the rain",
-            chords: [
-              { chord: one, at: 0 },
-              { chord: two, at: 21 },
-            ],
-          },
-          {
-            lyric: "Coffee cups and sunlight on the train",
-            chords: [
-              { chord: three, at: 0 },
-              { chord: four, at: 18 },
-            ],
-          },
-        ],
-      },
-    ],
+    frets: values.map(String),
+    fingers: [1, 3, 4, minor ? 1 : 2, 1, 1],
   };
 }
 
 function ChordDiagram({ chord }: { chord: string }) {
-  const fingering = CHORD_FINGERINGS[chord] ?? CHORD_FINGERINGS.C;
+  const simpleChord = chord.replace(/(maj9|m11|add9|m7)$/, (suffix) =>
+    suffix === "m11" || suffix === "m7" ? "m" : "",
+  );
+  const fingering =
+    CHORD_FINGERINGS[chord] ??
+    CHORD_FINGERINGS[simpleChord] ??
+    generatedFingering(chord);
+  const numericFrets = fingering.frets
+    .filter((fret) => fret !== "x" && fret !== "0")
+    .map(Number);
+  const baseFret = Math.max(1, Math.min(...numericFrets));
   return (
     <div className="chord-card" aria-label={`${chord} chord diagram`}>
       <strong>{chord}</strong>
       <div className="fretboard">
-        <div className="nut" />
+        <div className={`nut ${baseFret > 1 ? "shifted" : ""}`} />
+        {baseFret > 1 && <span className="base-fret">{baseFret}fr</span>}
         {Array.from({ length: 5 }).map((_, row) => (
           <div className="fret-line" key={row} style={{ top: 14 + row * 17 }} />
         ))}
@@ -219,7 +154,7 @@ function ChordDiagram({ chord }: { chord: string }) {
               key={string}
               style={{
                 left: 3 + string * 14,
-                top: 18 + (Math.min(Number(fret), 4) - 1) * 17,
+                top: 18 + Math.min(4, Number(fret) - baseFret) * 17,
               }}
             >
               {fingering.fingers[string] || ""}
@@ -267,10 +202,12 @@ export default function Home() {
   const [songs, setSongs] = useState<Song[]>([]);
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [url, setUrl] = useState("");
+  const [mediaFile, setMediaFile] = useState<File | null>(null);
   const [skill, setSkill] = useState<SkillLevel>("Beginner");
   const [displayMode, setDisplayMode] = useState<DisplayMode>("inline");
   const [isAnalyzing, setIsAnalyzing] = useState(false);
   const [progress, setProgress] = useState(0);
+  const [analysisStatus, setAnalysisStatus] = useState("");
   const [error, setError] = useState("");
   const [playerOpen, setPlayerOpen] = useState(false);
   const [search, setSearch] = useState("");
@@ -303,30 +240,104 @@ export default function Home() {
     [songs, search],
   );
 
-  const analyze = (event: FormEvent) => {
+  const analyze = async (event: FormEvent) => {
     event.preventDefault();
     setError("");
     if (!getVideoId(url)) {
       setError("Paste a valid YouTube video URL to begin.");
       return;
     }
+    if (!mediaFile) {
+      setError("Choose the matching audio or video file from this device.");
+      return;
+    }
     setIsAnalyzing(true);
-    setProgress(8);
-    const checkpoints = [27, 48, 72, 91, 100];
-    checkpoints.forEach((value, index) => {
-      window.setTimeout(() => {
-        setProgress(value);
-        if (value === 100) {
-          const song = buildSong(url.trim(), skill);
+    setProgress(1);
+    setAnalysisStatus("Decoding the local media file");
+
+    try {
+      const context = new AudioContext();
+      const decoded = await context.decodeAudioData(await mediaFile.arrayBuffer());
+      await context.close();
+      if (decoded.duration > 12 * 60) {
+        throw new Error("Choose a song under 12 minutes for reliable browser processing.");
+      }
+      const audio = resampleTo16k(decoded);
+      const worker = new Worker(new URL("./analysis.worker.ts", import.meta.url), {
+        type: "module",
+      });
+
+      await new Promise<void>((resolve, reject) => {
+        worker.onmessage = (
+          message: MessageEvent<{
+            type: "progress" | "complete" | "error";
+            progress?: number;
+            status?: string;
+            result?: AnalysisResult;
+            message?: string;
+          }>,
+        ) => {
+          if (message.data.type === "progress") {
+            setProgress(message.data.progress ?? 1);
+            setAnalysisStatus(message.data.status ?? "Analyzing on this device");
+          }
+          if (message.data.type === "error") {
+            worker.terminate();
+            reject(new Error(message.data.message ?? "Local analysis failed."));
+          }
+          if (message.data.type === "complete" && message.data.result) {
+            const result = message.data.result;
+            const song: Song = {
+              id: `${getVideoId(url)}-${skill.toLowerCase()}-${Date.now()}`,
+              videoId: getVideoId(url),
+              youtubeUrl: url.trim(),
+              title: titleFromFile(mediaFile.name),
+              artist: "Local media analysis",
+              key: result.key,
+              bpm: result.bpm,
+              skill,
+              chords: result.chords,
+              sections: result.sections,
+              processedAt: new Date().toISOString(),
+            };
+            setProgress(100);
+            setAnalysisStatus("Chord sheet ready");
           setSongs((current) => [song, ...current]);
           setSelectedId(song.id);
           window.location.hash = `song=${song.id}`;
-          setIsAnalyzing(false);
           setPlayerOpen(false);
           setUrl("");
-        }
-      }, 440 * (index + 1));
-    });
+            setMediaFile(null);
+            worker.terminate();
+            resolve();
+          }
+        };
+        worker.onerror = () => {
+          worker.terminate();
+          reject(new Error("The local analysis worker stopped unexpectedly."));
+        };
+        worker.postMessage(
+          {
+            type: "analyze",
+            audio,
+            sampleRate: 16000,
+            duration: decoded.duration,
+            skill,
+          },
+          [audio.buffer],
+        );
+      });
+    } catch (analysisError) {
+      setError(
+        analysisError instanceof Error
+          ? analysisError.message
+          : "The local analysis could not finish.",
+      );
+    } finally {
+      setIsAnalyzing(false);
+      setAnalysisStatus("");
+      setProgress(0);
+    }
   };
 
   const openSong = (id: string) => {
@@ -441,15 +452,15 @@ export default function Home() {
                 <span className="eyebrow coral">Listen · Learn · Play</span>
                 <h1>Turn any song into<br /><em>your next session.</em></h1>
                 <p>
-                  Paste a YouTube link and get a guitar-ready arrangement with
-                  synchronized chords and lyrics—processed right on your device.
+                  Pair a YouTube link with the song file on your device and get a
+                  guitar-ready arrangement with synchronized chords and lyrics.
                 </p>
               </div>
 
               <form className="analyze-card" onSubmit={analyze}>
                 <div className="form-title">
                   <span className="youtube-mark">▶</span>
-                  <div><strong>Paste a YouTube song</strong><small>No account or upload needed</small></div>
+                  <div><strong>Add a YouTube song</strong><small>Your media file is never uploaded</small></div>
                 </div>
                 <label className="url-field">
                   <span>YouTube URL</span>
@@ -462,6 +473,24 @@ export default function Home() {
                       aria-describedby="url-error"
                     />
                   </div>
+                </label>
+                <label className={`media-picker ${mediaFile ? "has-file" : ""}`}>
+                  <input
+                    type="file"
+                    accept="audio/*,video/*"
+                    onChange={(event) => setMediaFile(event.target.files?.[0] ?? null)}
+                    disabled={isAnalyzing}
+                  />
+                  <span className="media-icon">{mediaFile ? "✓" : "♪"}</span>
+                  <span>
+                    <strong>{mediaFile ? mediaFile.name : "Choose the matching song file"}</strong>
+                    <small>
+                      {mediaFile
+                        ? `${(mediaFile.size / 1024 / 1024).toFixed(1)} MB · ready for private analysis`
+                        : "Audio or video · processed only in this browser"}
+                    </small>
+                  </span>
+                  <b>{mediaFile ? "Change" : "Browse"}</b>
                 </label>
                 {error && <p className="field-error" id="url-error">{error}</p>}
                 <fieldset>
@@ -487,7 +516,7 @@ export default function Home() {
                 </fieldset>
                 <button className="analyze-button" disabled={isAnalyzing}>
                   {isAnalyzing ? (
-                    <><span className="spinner" /> Analyzing on your device… {progress}%</>
+                    <><span className="spinner" /> {analysisStatus} · {progress}%</>
                   ) : (
                     <>Create my chord sheet <span>→</span></>
                   )}
@@ -499,7 +528,7 @@ export default function Home() {
                 )}
                 <div className="local-assurance">
                   <span>◇</span>
-                  <p><strong>Nothing leaves your browser</strong>Audio analysis, transcription, and chord detection run locally.</p>
+                  <p><strong>Your audio stays in this browser</strong>Transcription and chord detection run on-device; the compact model is cached after its first download.</p>
                 </div>
               </form>
 
@@ -509,8 +538,8 @@ export default function Home() {
                 <span><b>03</b><i>♮</i><strong>Arrange</strong><small>Match your skill level</small></span>
               </div>
               <p className="prototype-note">
-                Local-first prototype: the bundled demo engine creates an original practice
-                arrangement without uploading media or calling an analysis service.
+                Why a local file? Browsers cannot read audio from an embedded YouTube
+                player. Pairing the link with your copy keeps the analysis private.
               </p>
             </div>
           ) : (

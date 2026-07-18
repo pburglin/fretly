@@ -31,22 +31,28 @@ test("server-renders the complete Fretly intake experience", async () => {
   const html = await response.text();
   assert.match(html, /<title>Fretly — Songs into guitar sessions<\/title>/i);
   assert.match(html, /Turn any song into/);
-  assert.match(html, /Paste a YouTube song/);
+  assert.match(html, /Add a YouTube song/);
+  assert.match(html, /Choose the matching song file/);
   assert.match(html, /Beginner/);
   assert.match(html, /Intermediate/);
   assert.match(html, /Expert/);
   assert.match(html, /Song archive/);
-  assert.match(html, /Nothing leaves your browser/);
+  assert.match(html, /Your audio stays in this browser/);
   assert.doesNotMatch(html, /codex-preview|Your site is taking shape/);
 });
 
-test("ships the requested local archive, song playback, and chord-sheet controls", async () => {
-  const [page, layout, packageJson] = await Promise.all([
+test("ships real browser-local analysis, archive, playback, and chord-sheet controls", async () => {
+  const [page, worker, layout, packageJson] = await Promise.all([
     readFile(new URL("../app/page.tsx", import.meta.url), "utf8"),
+    readFile(new URL("../app/analysis.worker.ts", import.meta.url), "utf8"),
     readFile(new URL("../app/layout.tsx", import.meta.url), "utf8"),
     readFile(new URL("../package.json", import.meta.url), "utf8"),
   ]);
 
+  assert.match(page, /accept="audio\/\*,video\/\*"/);
+  assert.match(page, /decodeAudioData/);
+  assert.match(page, /resampleTo16k/);
+  assert.match(page, /new Worker\(new URL\("\.\/analysis\.worker\.ts"/);
   assert.match(page, /window\.localStorage\.getItem\(STORAGE_KEY\)/);
   assert.match(page, /window\.localStorage\.setItem\(STORAGE_KEY/);
   assert.match(page, /youtube\.com\/embed/);
@@ -54,10 +60,14 @@ test("ships the requested local archive, song playback, and chord-sheet controls
   assert.match(page, /ChordDiagram/);
   assert.match(page, /displayMode === "inline"/);
   assert.match(page, /displayMode === "stacked"/);
-  assert.match(page, /ARRANGEMENTS:\s*Record/);
-  assert.match(page, /Beginner:\s*\{/);
-  assert.match(page, /Intermediate:\s*\{/);
-  assert.match(page, /Expert:\s*\{/);
+  assert.match(worker, /automatic-speech-recognition/);
+  assert.match(worker, /onnx-community\/whisper-tiny/);
+  assert.match(worker, /estimateTempo/);
+  assert.match(worker, /detectChordTimeline/);
+  assert.match(worker, /skill === "Beginner"/);
+  assert.match(worker, /skill === "Intermediate"/);
+  assert.match(worker, /m11.*maj9/);
+  assert.match(packageJson, /@huggingface\/transformers/);
   assert.match(layout, /openGraph:/);
   assert.match(layout, /twitter:/);
   assert.doesNotMatch(packageJson, /react-loading-skeleton/);
