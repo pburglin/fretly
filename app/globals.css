@@ -413,14 +413,14 @@ legend { margin-bottom: 10px; color: var(--muted); font-size: 10px; font-weight:
 .print-control > span { grid-row: span 2; align-self: center; width: 30px; height: 30px; display: grid; place-items: center; border: 1px solid rgba(255,255,255,.3); border-radius: 50%; }
 .print-control strong { align-self: end; font-size: 10px; }
 .print-control small { align-self: start; color: #b9bbb3; font-size: 7px; white-space: nowrap; }
-.chord-overview { margin-top: 55px; }
+.chord-overview { min-width: 0; margin-top: 55px; }
 .section-heading, .sheet-toolbar { display: flex; align-items: end; justify-content: space-between; gap: 20px; }
 .chord-count { border: 1px solid var(--line); border-radius: 999px; padding: 6px 11px; font-size: 9px; color: var(--muted); text-transform: uppercase; letter-spacing: .08em; }
-.chord-grid { display: grid; grid-template-columns: repeat(5, minmax(120px, 1fr)); gap: 10px; margin-top: 17px; }
-.chord-card { display: block; background: var(--card); border: 1px solid var(--line); border-radius: 11px; padding: 14px 12px 11px; text-align: center; min-width: 0; }
+.chord-grid { width: 100%; display: grid; grid-template-columns: repeat(auto-fill, minmax(min(124px, 100%), 1fr)); align-items: stretch; gap: 10px; margin-top: 17px; }
+.chord-card { display: block; height: 100%; background: var(--card); border: 1px solid var(--line); border-radius: 11px; padding: 14px 12px 11px; text-align: center; min-width: 0; }
 .chord-card > strong { display: block; font: 600 17px var(--font-serif), serif; margin-bottom: 8px; }
 .original-chord { display: block; min-height: 11px; margin: -5px 0 6px; color: var(--muted); font: 600 7px var(--font-sans), sans-serif; text-transform: uppercase; letter-spacing: .06em; }
-.fretboard { width: 80px; height: 101px; margin: 0 auto; position: relative; }
+.fretboard { display: block; width: 80px; height: 101px; margin: 0 auto; position: relative; }
 .nut { position: absolute; top: 12px; left: 8px; width: 72px; border-top: 3px solid var(--ink); }
 .nut.shifted { border-top-width: 1px; }
 .base-fret { position: absolute; left: -14px; top: 16px; color: var(--muted); font: 600 7px var(--font-mono), monospace; }
@@ -447,17 +447,21 @@ legend { margin-bottom: 10px; color: var(--muted); font-size: 10px; font-weight:
   left: 50%;
   bottom: calc(100% + 8px);
   width: 126px;
+  background: #fffef9;
+  border: 1px solid #cfc8b8;
+  border-radius: 12px;
+  box-shadow: 0 14px 30px rgba(40, 37, 29, .24);
+  isolation: isolate;
   opacity: 0;
   visibility: hidden;
   pointer-events: none;
   transform: translate(-50%, 5px);
   transition: opacity .16s, transform .16s, visibility .16s;
-  filter: drop-shadow(0 13px 18px rgba(40, 37, 29, .18));
   white-space: normal;
 }
-.chord-tooltip::after { content: ""; position: absolute; left: 50%; bottom: -6px; width: 12px; height: 12px; background: var(--card); border-right: 1px solid var(--line); border-bottom: 1px solid var(--line); transform: translateX(-50%) rotate(45deg); }
+.chord-tooltip::after { content: ""; position: absolute; z-index: -1; left: 50%; bottom: -7px; width: 12px; height: 12px; background: #fffef9; border-right: 1px solid #cfc8b8; border-bottom: 1px solid #cfc8b8; transform: translateX(-50%) rotate(45deg); }
 .chord-reference:hover .chord-tooltip, .chord-reference:focus .chord-tooltip { opacity: 1; visibility: visible; transform: translate(-50%, 0); }
-.chord-card.compact { width: 126px; padding: 10px 9px 7px; }
+.chord-card.compact { width: 124px; height: auto; background: #fffef9; border: 0; padding: 10px 9px 7px; }
 .chord-card.compact > strong { font-size: 14px; margin-bottom: 6px; }
 .chord-card.compact .original-chord { font-size: 6px; }
 .chord-card.compact .fretboard { transform: scale(.82); transform-origin: top center; margin-bottom: -16px; }
@@ -483,7 +487,7 @@ legend { margin-bottom: 10px; color: var(--muted); font-size: 10px; font-weight:
   .thumbnail-wrap { max-width: 570px; }
   .practice-controls { position: static; grid-template-columns: 1fr 1fr; }
   .print-control { min-height: 58px; grid-column: span 2; }
-  .chord-grid { grid-template-columns: repeat(3, 1fr); }
+  .chord-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); }
 }
 
 @media (max-width: 620px) {
@@ -510,7 +514,7 @@ legend { margin-bottom: 10px; color: var(--muted); font-size: 10px; font-weight:
   .stepper .reset-transpose { display: none; }
   .control-copy > small { max-width: 138px; }
   .chord-overview { margin-top: 42px; }
-  .chord-grid { grid-template-columns: repeat(2, 1fr); }
+  .chord-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .sheet { padding: 23px 18px 0; }
   .sheet-toolbar { align-items: start; flex-direction: column; }
   .view-toggle { width: 100%; }

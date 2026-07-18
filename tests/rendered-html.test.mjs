@@ -75,6 +75,9 @@ test("ships mutually exclusive sources and a server-side local analysis pipeline
   assert.match(page, /window\.print\(\)/);
   assert.match(styles, /@media print/);
   assert.match(styles, /\.chord-reference:hover \.chord-tooltip/);
+  assert.match(styles, /\.fretboard \{ display: block/);
+  assert.match(styles, /\.chord-tooltip \{[\s\S]*background: #fffef9/);
+  assert.match(styles, /repeat\(auto-fill, minmax\(min\(124px, 100%\), 1fr\)\)/);
   assert.match(analyzer, /automatic-speech-recognition/);
   assert.match(analyzer, /onnx-community\/whisper-tiny/);
   assert.match(analyzer, /dtype: "fp32"/);
