@@ -32,29 +32,34 @@ test("server-renders the complete Fretly intake experience", async () => {
   const html = await response.text();
   assert.match(html, /<title>Fretly — Songs into guitar sessions<\/title>/i);
   assert.match(html, /Turn any song into/);
-  assert.match(html, /Add a YouTube song/);
-  assert.match(html, /Choose the matching song file/);
+  assert.match(html, /Choose one song source/);
+  assert.match(html, /YouTube URL/);
+  assert.match(html, /Local file/);
   assert.match(html, /Beginner/);
   assert.match(html, /Intermediate/);
   assert.match(html, /Expert/);
   assert.match(html, /Song archive/);
-  assert.match(html, /Your audio stays in this browser/);
+  assert.match(html, /Everything runs on this laptop/);
   assert.doesNotMatch(html, /codex-preview|Your site is taking shape/);
 });
 
-test("ships real browser-local analysis, archive, playback, and chord-sheet controls", async () => {
-  const [page, worker, layout, styles, packageJson] = await Promise.all([
+test("ships mutually exclusive sources and a server-side local analysis pipeline", async () => {
+  const [page, analyzer, server, layout, styles, packageJson, viteConfig] = await Promise.all([
     readFile(new URL("../app/page.tsx", import.meta.url), "utf8"),
-    readFile(new URL("../app/analysis.worker.ts", import.meta.url), "utf8"),
+    readFile(new URL("../server/analyze.mjs", import.meta.url), "utf8"),
+    readFile(new URL("../server/index.mjs", import.meta.url), "utf8"),
     readFile(new URL("../app/layout.tsx", import.meta.url), "utf8"),
     readFile(new URL("../app/globals.css", import.meta.url), "utf8"),
     readFile(new URL("../package.json", import.meta.url), "utf8"),
+    readFile(new URL("../vite.config.ts", import.meta.url), "utf8"),
   ]);
 
   assert.match(page, /accept="audio\/\*,video\/\*"/);
-  assert.match(page, /decodeAudioData/);
-  assert.match(page, /resampleTo16k/);
-  assert.match(page, /new Worker\(new URL\("\.\/analysis\.worker\.ts"/);
+  assert.match(page, /type InputMode = "youtube" \| "file"/);
+  assert.match(page, /inputMode === "youtube"/);
+  assert.match(page, /form\.set\("mode", inputMode\)/);
+  assert.match(page, /fetch\(`\$\{LOCAL_API_URL\}\/api\/analyze`/);
+  assert.doesNotMatch(page, /decodeAudioData|analysis\.worker/);
   assert.match(page, /window\.localStorage\.getItem\(STORAGE_KEY\)/);
   assert.match(page, /window\.localStorage\.setItem\(STORAGE_KEY/);
   assert.match(page, /youtube\.com\/embed/);
@@ -70,17 +75,29 @@ test("ships real browser-local analysis, archive, playback, and chord-sheet cont
   assert.match(page, /window\.print\(\)/);
   assert.match(styles, /@media print/);
   assert.match(styles, /\.chord-reference:hover \.chord-tooltip/);
-  assert.match(worker, /automatic-speech-recognition/);
-  assert.match(worker, /onnx-community\/whisper-tiny/);
-  assert.match(worker, /estimateTempo/);
-  assert.match(worker, /detectChordTimeline/);
-  assert.match(worker, /skill === "Beginner"/);
-  assert.match(worker, /skill === "Intermediate"/);
-  assert.match(worker, /m11.*maj9/);
+  assert.match(analyzer, /automatic-speech-recognition/);
+  assert.match(analyzer, /onnx-community\/whisper-tiny/);
+  assert.match(analyzer, /dtype: "fp32"/);
+  assert.match(analyzer, /estimateTempo/);
+  assert.match(analyzer, /detectChordTimeline/);
+  assert.match(analyzer, /skill === "Beginner"/);
+  assert.match(analyzer, /skill === "Intermediate"/);
+  assert.match(analyzer, /m11.*maj9/);
+  assert.match(analyzer, /"ffmpeg"/);
+  assert.match(server, /"yt-dlp"/);
+  assert.match(server, /prepareYouTubeSource/);
+  assert.match(server, /prepareUploadedSource/);
   assert.match(packageJson, /@huggingface\/transformers/);
+  assert.match(packageJson, /scripts\/local-dev\.mjs/);
+  assert.match(packageJson, /server\/index\.mjs/);
+  assert.doesNotMatch(viteConfig, /sites-vite-plugin|hosting\.json/);
   assert.match(layout, /openGraph:/);
   assert.match(layout, /twitter:/);
   assert.doesNotMatch(packageJson, /react-loading-skeleton/);
+  await assert.rejects(
+    readFile(new URL("../.openai/hosting.json", import.meta.url), "utf8"),
+    { code: "ENOENT" },
+  );
 });
 
 test("transposes simple, extended, and slash chords without changing their quality", () => {

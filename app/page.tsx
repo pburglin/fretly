@@ -5,6 +5,7 @@ import { transposeChord, transposeKey, transposeLabel } from "./music";
 
 type SkillLevel = "Beginner" | "Intermediate" | "Expert";
 type DisplayMode = "inline" | "stacked";
+type InputMode = "youtube" | "file";
 
 type LyricLine = {
   lyric: string;
@@ -24,14 +25,25 @@ type Song = {
   sections: { label: string; lines: LyricLine[] }[];
   processedAt: string;
   transposeSteps?: number;
+  sourceKind?: InputMode;
 };
 
 type AnalysisResult = Pick<Song, "bpm" | "key" | "chords" | "sections"> & {
   transcript: string;
+  duration: number;
+};
+
+type ServerAnalysisResponse = {
+  source: Pick<Song, "videoId" | "youtubeUrl" | "title" | "artist"> & {
+    kind: InputMode;
+    thumbnail: string;
+  };
+  analysis: AnalysisResult;
 };
 
 const STORAGE_KEY = "fretly-song-archive-v1";
 const SCROLL_SPEED_KEY = "fretly-auto-scroll-speed-v1";
+const LOCAL_API_URL = "http://127.0.0.1:8788";
 
 const CHORD_FINGERINGS: Record<string, { frets: string[]; fingers: number[] }> = {
   C: { frets: ["x", "3", "2", "0", "1", "0"], fingers: [0, 3, 2, 0, 1, 0] },
@@ -66,34 +78,6 @@ function getVideoId(value: string) {
   } catch {
     return "";
   }
-}
-
-function titleFromFile(fileName: string) {
-  return fileName
-    .replace(/\.[^.]+$/, "")
-    .replace(/[_-]+/g, " ")
-    .replace(/\s+/g, " ")
-    .trim() || "Untitled song";
-}
-
-function resampleTo16k(buffer: AudioBuffer) {
-  const sourceLength = buffer.length;
-  const channels = buffer.numberOfChannels;
-  const targetLength = Math.floor((sourceLength * 16000) / buffer.sampleRate);
-  const mono = new Float32Array(targetLength);
-  for (let index = 0; index < targetLength; index += 1) {
-    const sourcePosition = (index * buffer.sampleRate) / 16000;
-    const left = Math.floor(sourcePosition);
-    const right = Math.min(sourceLength - 1, left + 1);
-    const mix = sourcePosition - left;
-    let sample = 0;
-    for (let channel = 0; channel < channels; channel += 1) {
-      const data = buffer.getChannelData(channel);
-      sample += data[left] * (1 - mix) + data[right] * mix;
-    }
-    mono[index] = sample / channels;
-  }
-  return mono;
 }
 
 function generatedFingering(chord: string) {
@@ -255,6 +239,7 @@ export default function Home() {
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [url, setUrl] = useState("");
   const [mediaFile, setMediaFile] = useState<File | null>(null);
+  const [inputMode, setInputMode] = useState<InputMode>("youtube");
   const [skill, setSkill] = useState<SkillLevel>("Beginner");
   const [displayMode, setDisplayMode] = useState<DisplayMode>("inline");
   const [isAnalyzing, setIsAnalyzing] = useState(false);
@@ -275,6 +260,7 @@ export default function Home() {
         const parsed = (JSON.parse(saved) as Song[]).map((song) => ({
           ...song,
           transposeSteps: song.transposeSteps ?? 0,
+          sourceKind: song.sourceKind ?? (song.videoId ? "youtube" : "file"),
         }));
         setSongs(parsed);
         const hashId = window.location.hash.replace("#song=", "");
@@ -331,96 +317,73 @@ export default function Home() {
   const analyze = async (event: FormEvent) => {
     event.preventDefault();
     setError("");
-    if (!getVideoId(url)) {
+    if (inputMode === "youtube" && !getVideoId(url)) {
       setError("Paste a valid YouTube video URL to begin.");
       return;
     }
-    if (!mediaFile) {
-      setError("Choose the matching audio or video file from this device.");
+    if (inputMode === "file" && !mediaFile) {
+      setError("Choose an audio or video file from this laptop.");
       return;
     }
     setIsAnalyzing(true);
-    setProgress(1);
-    setAnalysisStatus("Decoding the local media file");
+    setProgress(8);
+    setAnalysisStatus(
+      inputMode === "youtube"
+        ? "Fetching the YouTube audio on this laptop"
+        : "Reading the media file on this laptop",
+    );
 
     try {
-      const context = new AudioContext();
-      const decoded = await context.decodeAudioData(await mediaFile.arrayBuffer());
-      await context.close();
-      if (decoded.duration > 12 * 60) {
-        throw new Error("Choose a song under 12 minutes for reliable browser processing.");
+      const form = new FormData();
+      form.set("mode", inputMode);
+      form.set("skill", skill);
+      if (inputMode === "youtube") {
+        form.set("youtubeUrl", url.trim());
+      } else if (mediaFile) {
+        form.set("file", mediaFile);
       }
-      const audio = resampleTo16k(decoded);
-      const worker = new Worker(new URL("./analysis.worker.ts", import.meta.url), {
-        type: "module",
-      });
 
-      await new Promise<void>((resolve, reject) => {
-        worker.onmessage = (
-          message: MessageEvent<{
-            type: "progress" | "complete" | "error";
-            progress?: number;
-            status?: string;
-            result?: AnalysisResult;
-            message?: string;
-          }>,
-        ) => {
-          if (message.data.type === "progress") {
-            setProgress(message.data.progress ?? 1);
-            setAnalysisStatus(message.data.status ?? "Analyzing on this device");
-          }
-          if (message.data.type === "error") {
-            worker.terminate();
-            reject(new Error(message.data.message ?? "Local analysis failed."));
-          }
-          if (message.data.type === "complete" && message.data.result) {
-            const result = message.data.result;
-            const song: Song = {
-              id: `${getVideoId(url)}-${skill.toLowerCase()}-${Date.now()}`,
-              videoId: getVideoId(url),
-              youtubeUrl: url.trim(),
-              title: titleFromFile(mediaFile.name),
-              artist: "Local media analysis",
-              key: result.key,
-              bpm: result.bpm,
-              skill,
-              chords: result.chords,
-              sections: result.sections,
-              processedAt: new Date().toISOString(),
-              transposeSteps: 0,
-            };
-            setProgress(100);
-            setAnalysisStatus("Chord sheet ready");
-          setSongs((current) => [song, ...current]);
-          setSelectedId(song.id);
-          window.location.hash = `song=${song.id}`;
-          setPlayerOpen(false);
-          setUrl("");
-            setMediaFile(null);
-            worker.terminate();
-            resolve();
-          }
-        };
-        worker.onerror = () => {
-          worker.terminate();
-          reject(new Error("The local analysis worker stopped unexpectedly."));
-        };
-        worker.postMessage(
-          {
-            type: "analyze",
-            audio,
-            sampleRate: 16000,
-            duration: decoded.duration,
-            skill,
-          },
-          [audio.buffer],
-        );
+      setProgress(22);
+      setAnalysisStatus("Transcribing lyrics and mapping chord changes");
+      const response = await fetch(`${LOCAL_API_URL}/api/analyze`, {
+        method: "POST",
+        body: form,
       });
+      const payload = (await response.json()) as
+        | ServerAnalysisResponse
+        | { error: string };
+      if (!response.ok || "error" in payload) {
+        throw new Error("error" in payload ? payload.error : "Local analysis failed.");
+      }
+
+      const song: Song = {
+        id: `${payload.source.videoId || "local"}-${skill.toLowerCase()}-${Date.now()}`,
+        videoId: payload.source.videoId,
+        youtubeUrl: payload.source.youtubeUrl,
+        title: payload.source.title,
+        artist: payload.source.artist,
+        key: payload.analysis.key,
+        bpm: payload.analysis.bpm,
+        skill,
+        chords: payload.analysis.chords,
+        sections: payload.analysis.sections,
+        processedAt: new Date().toISOString(),
+        transposeSteps: 0,
+        sourceKind: payload.source.kind,
+      };
+      setProgress(100);
+      setAnalysisStatus("Chord sheet ready");
+      setSongs((current) => [song, ...current]);
+      setSelectedId(song.id);
+      window.location.hash = `song=${song.id}`;
+      setPlayerOpen(false);
+      setUrl("");
+      setMediaFile(null);
     } catch (analysisError) {
       setError(
         analysisError instanceof Error
           ? analysisError.message
-          : "The local analysis could not finish.",
+          : "The laptop analysis server could not finish.",
       );
     } finally {
       setIsAnalyzing(false);
@@ -512,10 +475,14 @@ export default function Home() {
                       key={song.id}
                     >
                       <button className="archive-card-main" onClick={() => openSong(song.id)}>
-                        <img
-                          src={`https://i.ytimg.com/vi/${song.videoId}/mqdefault.jpg`}
-                          alt=""
-                        />
+                        {song.videoId ? (
+                          <img
+                            src={`https://i.ytimg.com/vi/${song.videoId}/mqdefault.jpg`}
+                            alt=""
+                          />
+                        ) : (
+                          <span className="archive-local-art" aria-hidden="true">♪</span>
+                        )}
                         <span>
                           <strong>{song.title}</strong>
                           <small>{song.artist}</small>
@@ -559,46 +526,81 @@ export default function Home() {
                 <span className="eyebrow coral">Listen · Learn · Play</span>
                 <h1>Turn any song into<br /><em>your next session.</em></h1>
                 <p>
-                  Pair a YouTube link with the song file on your device and get a
-                  guitar-ready arrangement with synchronized chords and lyrics.
+                  Choose a YouTube link or a media file and get a guitar-ready
+                  arrangement with synchronized chords and lyrics.
                 </p>
               </div>
 
               <form className="analyze-card" onSubmit={analyze}>
                 <div className="form-title">
-                  <span className="youtube-mark">▶</span>
-                  <div><strong>Add a YouTube song</strong><small>Your media file is never uploaded</small></div>
-                </div>
-                <label className="url-field">
-                  <span>YouTube URL</span>
+                  <span className="youtube-mark">{inputMode === "youtube" ? "▶" : "♪"}</span>
                   <div>
-                    <span className="link-icon">↗</span>
-                    <input
-                      value={url}
-                      onChange={(event) => setUrl(event.target.value)}
-                      placeholder="https://youtube.com/watch?v=..."
-                      aria-describedby="url-error"
-                    />
+                    <strong>Choose one song source</strong>
+                    <small>Processed by the private server on this laptop</small>
                   </div>
-                </label>
-                <label className={`media-picker ${mediaFile ? "has-file" : ""}`}>
-                  <input
-                    type="file"
-                    accept="audio/*,video/*"
-                    onChange={(event) => setMediaFile(event.target.files?.[0] ?? null)}
-                    disabled={isAnalyzing}
-                  />
-                  <span className="media-icon">{mediaFile ? "✓" : "♪"}</span>
-                  <span>
-                    <strong>{mediaFile ? mediaFile.name : "Choose the matching song file"}</strong>
-                    <small>
-                      {mediaFile
-                        ? `${(mediaFile.size / 1024 / 1024).toFixed(1)} MB · ready for private analysis`
-                        : "Audio or video · processed only in this browser"}
-                    </small>
-                  </span>
-                  <b>{mediaFile ? "Change" : "Browse"}</b>
-                </label>
+                </div>
+                <div className="source-picker" aria-label="Song source">
+                  <button
+                    type="button"
+                    className={inputMode === "youtube" ? "selected" : ""}
+                    onClick={() => {
+                      setInputMode("youtube");
+                      setMediaFile(null);
+                      setError("");
+                    }}
+                  >
+                    <span>▶</span>
+                    <strong>YouTube URL</strong>
+                    <small>Server retrieves the audio</small>
+                  </button>
+                  <button
+                    type="button"
+                    className={inputMode === "file" ? "selected" : ""}
+                    onClick={() => {
+                      setInputMode("file");
+                      setUrl("");
+                      setError("");
+                    }}
+                  >
+                    <span>♪</span>
+                    <strong>Local file</strong>
+                    <small>Audio or video from this laptop</small>
+                  </button>
+                </div>
+                {inputMode === "youtube" ? (
+                  <label className="url-field">
+                    <span>YouTube URL</span>
+                    <div>
+                      <span className="link-icon">↗</span>
+                      <input
+                        value={url}
+                        onChange={(event) => setUrl(event.target.value)}
+                        placeholder="https://youtube.com/watch?v=..."
+                        aria-describedby="url-error"
+                        disabled={isAnalyzing}
+                      />
+                    </div>
+                  </label>
+                ) : (
+                  <label className={`media-picker ${mediaFile ? "has-file" : ""}`}>
+                    <input
+                      type="file"
+                      accept="audio/*,video/*"
+                      onChange={(event) => setMediaFile(event.target.files?.[0] ?? null)}
+                      disabled={isAnalyzing}
+                    />
+                    <span className="media-icon">{mediaFile ? "✓" : "♪"}</span>
+                    <span>
+                      <strong>{mediaFile ? mediaFile.name : "Choose a song file"}</strong>
+                      <small>
+                        {mediaFile
+                          ? `${(mediaFile.size / 1024 / 1024).toFixed(1)} MB · ready for local analysis`
+                          : "MP3, M4A, WAV, MP4, MOV, and other common formats"}
+                      </small>
+                    </span>
+                    <b>{mediaFile ? "Change" : "Browse"}</b>
+                  </label>
+                )}
                 {error && <p className="field-error" id="url-error">{error}</p>}
                 <fieldset>
                   <legend>Choose your playing level</legend>
@@ -625,7 +627,7 @@ export default function Home() {
                   {isAnalyzing ? (
                     <><span className="spinner" /> {analysisStatus} · {progress}%</>
                   ) : (
-                    <>Create my chord sheet <span>→</span></>
+                    <>Analyze {inputMode === "youtube" ? "YouTube song" : "local file"} <span>→</span></>
                   )}
                 </button>
                 {isAnalyzing && (
@@ -635,7 +637,11 @@ export default function Home() {
                 )}
                 <div className="local-assurance">
                   <span>◇</span>
-                  <p><strong>Your audio stays in this browser</strong>Transcription and chord detection run on-device; the compact model is cached after its first download.</p>
+                  <p>
+                    <strong>Everything runs on this laptop</strong>
+                    The local server handles media, transcription, and chord detection;
+                    its speech model is cached after the first run.
+                  </p>
                 </div>
               </form>
 
@@ -645,21 +651,31 @@ export default function Home() {
                 <span><b>03</b><i>♮</i><strong>Arrange</strong><small>Match your skill level</small></span>
               </div>
               <p className="prototype-note">
-                Why a local file? Browsers cannot read audio from an embedded YouTube
-                player. Pairing the link with your copy keeps the analysis private.
+                YouTube and local-file processing are separate paths. Nothing is
+                uploaded to Fretly or stored in a cloud database.
               </p>
             </div>
           ) : (
             <div className="song-view">
               <div className="song-hero">
                 <div className="thumbnail-wrap">
-                  <img
-                    src={`https://i.ytimg.com/vi/${selectedSong.videoId}/hqdefault.jpg`}
-                    alt={`YouTube thumbnail for ${selectedSong.title}`}
-                  />
-                  <button onClick={() => setPlayerOpen((value) => !value)}>
-                    <span>▶</span>{playerOpen ? "Close player" : "Play song"}
-                  </button>
+                  {selectedSong.videoId ? (
+                    <>
+                      <img
+                        src={`https://i.ytimg.com/vi/${selectedSong.videoId}/hqdefault.jpg`}
+                        alt={`YouTube thumbnail for ${selectedSong.title}`}
+                      />
+                      <button onClick={() => setPlayerOpen((value) => !value)}>
+                        <span>▶</span>{playerOpen ? "Close player" : "Play song"}
+                      </button>
+                    </>
+                  ) : (
+                    <div className="local-song-art">
+                      <span>♪</span>
+                      <strong>Local media</strong>
+                      <small>Analyzed on this laptop</small>
+                    </div>
+                  )}
                 </div>
                 <div className="song-title-block">
                   <button className="back-link" onClick={newAnalysis}>← New analysis</button>
@@ -681,7 +697,7 @@ export default function Home() {
                 </div>
               </div>
 
-              {playerOpen && (
+              {playerOpen && selectedSong.videoId && (
                 <div className="video-player">
                   <iframe
                     src={`https://www.youtube.com/embed/${selectedSong.videoId}?autoplay=1`}
