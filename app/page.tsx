@@ -991,6 +991,16 @@ export default function Home() {
                     its speech model is cached after the first run.
                   </p>
                 </div>
+                <aside className="ai-notice" aria-label="AI analysis notice">
+                  <span aria-hidden="true">AI</span>
+                  <p>
+                    <strong>AI-assisted results may need correction</strong>
+                    Fretly uses AI to transcribe lyrics and determine chords. AI can
+                    mishear words or suggest incorrect chords. After analysis, use{" "}
+                    <b>Edit</b> to correct the lyrics, chord positions, lines, and
+                    song sections. Your changes are saved in this browser.
+                  </p>
+                </aside>
               </form>
 
               <div className="workflow-strip">
