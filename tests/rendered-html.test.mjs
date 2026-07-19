@@ -20,6 +20,7 @@ import {
   serializeSection,
 } from "../app/editor.ts";
 import { buildChordRows } from "../app/chord-view.ts";
+import { adviseCapo } from "../app/capo.ts";
 
 async function render() {
   const workerUrl = new URL("../dist/server/index.js", import.meta.url);
@@ -102,6 +103,11 @@ test("ships mutually exclusive sources and a server-side local analysis pipeline
   assert.match(page, /lines: parseSection\(section\.text\)/);
   assert.match(page, /Save changes/);
   assert.match(page, /setSongs\(\(current\) =>/);
+  assert.match(page, /capoFret\?: number/);
+  assert.match(page, /adviseCapo/);
+  assert.match(page, /window\.alert/);
+  assert.match(page, /const chordShapeSteps = transposeSteps - capoFret/);
+  assert.match(page, /Capo advisor/);
   assert.match(page, /className="chord-only-view"/);
   assert.match(page, /Print chord view/);
   assert.match(page, /buildChordRows\(section\.lines\)/);
@@ -109,6 +115,7 @@ test("ships mutually exclusive sources and a server-side local analysis pipeline
   assert.match(styles, /\.sheet-editor/);
   assert.match(styles, /\.chord-view-selected \.song-hero/);
   assert.match(styles, /\.chord-parts-grid/);
+  assert.match(styles, /\.capo-advice-note/);
   assert.match(styles, /\.chord-reference:hover \.chord-tooltip/);
   assert.match(styles, /\.fretboard \{ display: block/);
   assert.match(styles, /\.chord-tooltip \{[\s\S]*background: #fffef9/);
@@ -141,6 +148,30 @@ test("ships mutually exclusive sources and a server-side local analysis pipeline
     readFile(new URL("../.openai/hosting.json", import.meta.url), "utf8"),
     { code: "ENOENT" },
   );
+});
+
+test("capo advisor chooses familiar shapes while preserving the sounding chords", () => {
+  const countryRoads = [
+    "A", "F#m", "E", "D", "A",
+    "A", "F#m", "E", "D", "A",
+    "G",
+  ];
+  const advice = adviseCapo(countryRoads);
+  assert.equal(advice.recommended, true);
+  assert.equal(advice.capoFret, 2);
+  assert.equal(advice.barreCountAfter, 0);
+  assert.deepEqual(advice.shapes.slice(0, 5), ["G", "Em", "D", "C", "G"]);
+  assert.deepEqual(
+    advice.shapes.map((shape) => transposeChord(shape, advice.capoFret)),
+    countryRoads,
+  );
+});
+
+test("capo advisor leaves an already simple open-chord song untouched", () => {
+  const advice = adviseCapo(["C", "G", "Am", "Em", "D", "C", "G"]);
+  assert.equal(advice.recommended, false);
+  assert.equal(advice.capoFret, 0);
+  assert.deepEqual(advice.shapes, ["C", "G", "Am", "Em", "D", "C", "G"]);
 });
 
 test("chord view produces compact progression rows without adjacent duplicates", () => {

@@ -1,6 +1,7 @@
 "use client";
 
 import { FormEvent, useEffect, useMemo, useRef, useState } from "react";
+import { adviseCapo } from "./capo";
 import { buildChordRows } from "./chord-view";
 import { parseSection, serializeSection } from "./editor";
 import {
@@ -32,6 +33,7 @@ type Song = {
   sections: { label: string; lines: LyricLine[] }[];
   processedAt: string;
   transposeSteps?: number;
+  capoFret?: number;
   sourceKind?: InputMode;
 };
 
@@ -225,7 +227,7 @@ function ChordReference({
   );
 }
 
-function InlineLine({ line, transposeSteps }: { line: LyricLine; transposeSteps: number }) {
+function InlineLine({ line, chordSteps }: { line: LyricLine; chordSteps: number }) {
   const elements: React.ReactNode[] = [];
   let cursor = 0;
   line.chords.forEach((change, index) => {
@@ -233,7 +235,7 @@ function InlineLine({ line, transposeSteps }: { line: LyricLine; transposeSteps:
     if (at > cursor) elements.push(line.lyric.slice(cursor, at));
     elements.push(
       <ChordReference
-        chord={transposeChord(change.chord, transposeSteps)}
+        chord={transposeChord(change.chord, chordSteps)}
         originalChord={change.chord}
         className="inline-chord"
         key={`${change.chord}-${index}`}
@@ -245,7 +247,7 @@ function InlineLine({ line, transposeSteps }: { line: LyricLine; transposeSteps:
   return <p className="inline-line">{elements}</p>;
 }
 
-function StackedLine({ line, transposeSteps }: { line: LyricLine; transposeSteps: number }) {
+function StackedLine({ line, chordSteps }: { line: LyricLine; chordSteps: number }) {
   const rowLength = Math.max(line.lyric.length + 8, 48);
   return (
     <div className="stacked-line">
@@ -257,7 +259,7 @@ function StackedLine({ line, transposeSteps }: { line: LyricLine; transposeSteps
             key={`${change.chord}-${index}`}
           >
             <ChordReference
-              chord={transposeChord(change.chord, transposeSteps)}
+              chord={transposeChord(change.chord, chordSteps)}
               originalChord={change.chord}
             />
           </span>
@@ -270,10 +272,14 @@ function StackedLine({ line, transposeSteps }: { line: LyricLine; transposeSteps
 
 function ChordOnlyView({
   song,
-  transposeSteps,
+  soundingSteps,
+  chordSteps,
+  capoFret,
 }: {
   song: Song;
-  transposeSteps: number;
+  soundingSteps: number;
+  chordSteps: number;
+  capoFret: number;
 }) {
   return (
     <div className="chord-only-view">
@@ -282,8 +288,11 @@ function ChordOnlyView({
         <h1>{song.title}</h1>
         <p>
           {song.artist} ·{" "}
-          {transposeKey(song.key, transposeSteps).replace(" major", "")} ·{" "}
+          {transposeKey(song.key, soundingSteps).replace(" major", "")} ·{" "}
           {song.bpm} BPM
+          {capoFret
+            ? ` · Capo ${capoFret} · ${transposeKey(song.key, chordSteps).replace(" major", "")} shapes`
+            : ""}
         </p>
       </header>
       <div className="chord-parts-grid">
@@ -308,7 +317,7 @@ function ChordOnlyView({
                           key={`${originalChord}-${chordIndex}`}
                         >
                           <ChordReference
-                            chord={transposeChord(originalChord, transposeSteps)}
+                            chord={transposeChord(originalChord, chordSteps)}
                             originalChord={originalChord}
                           />
                           {chordIndex < row.length - 1 && (
@@ -359,6 +368,7 @@ export default function Home() {
         const parsed = (JSON.parse(saved) as Song[]).map((song) => ({
           ...song,
           transposeSteps: song.transposeSteps ?? 0,
+          capoFret: song.capoFret ?? 0,
           sourceKind: song.sourceKind ?? (song.videoId ? "youtube" : "file"),
         }));
         setSongs(parsed);
@@ -421,6 +431,18 @@ export default function Home() {
 
   const selectedSong = songs.find((song) => song.id === selectedId) ?? null;
   const transposeSteps = selectedSong?.transposeSteps ?? 0;
+  const capoFret = selectedSong?.capoFret ?? 0;
+  const chordShapeSteps = transposeSteps - capoFret;
+  const capoShapes =
+    selectedSong && capoFret
+      ? [
+          ...new Set(
+            selectedSong.chords.map((chord) =>
+              transposeChord(chord, chordShapeSteps),
+            ),
+          ),
+        ]
+      : [];
   const filteredSongs = useMemo(
     () =>
       songs.filter((song) =>
@@ -484,6 +506,7 @@ export default function Home() {
         sections: payload.analysis.sections,
         processedAt: new Date().toISOString(),
         transposeSteps: 0,
+        capoFret: 0,
         sourceKind: payload.source.kind,
       };
       setProgress(100);
@@ -540,7 +563,43 @@ export default function Home() {
     const clamped = Math.max(-11, Math.min(11, steps));
     setSongs((current) =>
       current.map((song) =>
-        song.id === selectedSong.id ? { ...song, transposeSteps: clamped } : song,
+        song.id === selectedSong.id
+          ? { ...song, transposeSteps: clamped, capoFret: 0 }
+          : song,
+      ),
+    );
+  };
+
+  const useCapoAdvisor = () => {
+    if (!selectedSong) return;
+    const occurrences = selectedSong.sections.flatMap((section) =>
+      section.lines.flatMap((line) =>
+        line.chords.map((change) => change.chord),
+      ),
+    );
+    const advice = adviseCapo(
+      occurrences.length ? occurrences : selectedSong.chords,
+    );
+    if (!advice.recommended) {
+      window.alert(
+        "This song is already in its simplest practical beginner position. No capo would make the chord shapes meaningfully easier, so the music was left unchanged.",
+      );
+      return;
+    }
+    setSongs((current) =>
+      current.map((song) =>
+        song.id === selectedSong.id
+          ? { ...song, capoFret: advice.capoFret, transposeSteps: 0 }
+          : song,
+      ),
+    );
+  };
+
+  const removeCapo = () => {
+    if (!selectedSong) return;
+    setSongs((current) =>
+      current.map((song) =>
+        song.id === selectedSong.id ? { ...song, capoFret: 0 } : song,
       ),
     );
   };
@@ -687,6 +746,9 @@ export default function Home() {
                           <em>
                             {song.skill} ·{" "}
                             {transposeKey(song.key, song.transposeSteps ?? 0).replace(" major", "")}
+                            {(song.capoFret ?? 0) > 0
+                              ? ` · capo ${song.capoFret}`
+                              : ""}
                             {(song.transposeSteps ?? 0) !== 0
                               ? ` · original ${song.key.replace(" major", "")}`
                               : ""}
@@ -889,6 +951,12 @@ export default function Home() {
                       <small>ORIGINAL KEY</small>
                       <strong>{selectedSong.key.replace(" major", "")}</strong>
                     </span>
+                    {capoFret > 0 && (
+                      <span>
+                        <small>CAPO</small>
+                        <strong>Fret {capoFret}</strong>
+                      </span>
+                    )}
                     <span><small>TEMPO</small><strong>{selectedSong.bpm} <i>BPM</i></strong></span>
                     <span><small>LEVEL</small><strong>{selectedSong.skill}</strong></span>
                   </div>
@@ -942,6 +1010,27 @@ export default function Home() {
                   </div>
                 </div>
 
+                <div className={`practice-control capo-control ${capoFret ? "active" : ""}`}>
+                  <span className="control-icon">⌃</span>
+                  <div className="control-copy">
+                    <span className="eyebrow">Capo advisor</span>
+                    <strong>
+                      {capoFret ? `Capo on fret ${capoFret}` : "Simplify chord shapes"}
+                    </strong>
+                    <small>
+                      {capoFret
+                        ? `${transposeKey(selectedSong.key, chordShapeSteps).replace(" major", "")} shapes · sounds in ${selectedSong.key.replace(" major", "")}`
+                        : "Find familiar shapes with fewer barre chords"}
+                    </small>
+                  </div>
+                  <button
+                    className="capo-toggle"
+                    onClick={capoFret ? removeCapo : useCapoAdvisor}
+                  >
+                    {capoFret ? "Remove" : "Advise"}
+                  </button>
+                </div>
+
                 <div className={`practice-control scroll-control ${autoScrollOn ? "active" : ""}`}>
                   <span className="control-icon">↧</span>
                   <div className="control-copy">
@@ -983,6 +1072,18 @@ export default function Home() {
                 </button>
               </section>
 
+              {capoFret > 0 && (
+                <div className="capo-advice-note" role="status">
+                  <span>⌃</span>
+                  <p>
+                    <strong>Capo {capoFret} keeps you in the video&apos;s {selectedSong.key.replace(" major", "")} key.</strong>
+                    Play the easier shapes{" "}
+                    <b>{capoShapes.join(", ")}</b>. The capo raises them back to
+                    the original sounding key.
+                  </p>
+                </div>
+              )}
+
               {displayMode !== "chords" && (
                 <section className="chord-overview">
                   <div className="section-heading">
@@ -991,11 +1092,11 @@ export default function Home() {
                   </div>
                   <div className="chord-grid">
                     {selectedSong.chords.map((originalChord) => {
-                      const chord = transposeChord(originalChord, transposeSteps);
+                      const chord = transposeChord(originalChord, chordShapeSteps);
                       return (
                         <ChordDiagram
                           chord={chord}
-                          originalChord={transposeSteps ? originalChord : undefined}
+                          originalChord={chordShapeSteps ? originalChord : undefined}
                           key={originalChord}
                         />
                       );
@@ -1059,8 +1160,8 @@ export default function Home() {
                         Put a chord directly before the word where it changes, such as{" "}
                         <code>[C]Almost heaven</code>. When moving lyrics between
                         sections, move their bracketed chord markers with them.
-                        Chords are edited in the original key; your transpose setting
-                        is applied afterward.
+                        Chords are edited in the original key; your transpose or
+                        capo arrangement is applied afterward.
                       </p>
                     </div>
 
@@ -1164,7 +1265,9 @@ export default function Home() {
                     {displayMode === "chords" ? (
                       <ChordOnlyView
                         song={selectedSong}
-                        transposeSteps={transposeSteps}
+                        soundingSteps={transposeSteps}
+                        chordSteps={chordShapeSteps}
+                        capoFret={capoFret}
                       />
                     ) : (
                       <>
@@ -1177,9 +1280,9 @@ export default function Home() {
                               <h3>{section.label}</h3>
                               {section.lines.map((line, index) =>
                                 displayMode === "inline" ? (
-                                  <InlineLine line={line} transposeSteps={transposeSteps} key={index} />
+                                  <InlineLine line={line} chordSteps={chordShapeSteps} key={index} />
                                 ) : (
-                                  <StackedLine line={line} transposeSteps={transposeSteps} key={index} />
+                                  <StackedLine line={line} chordSteps={chordShapeSteps} key={index} />
                                 ),
                               )}
                             </div>
