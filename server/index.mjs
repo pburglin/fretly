@@ -216,6 +216,9 @@ const server = createServer(async (request, response) => {
       prepared.filePath,
       skill,
       prepared.captionChunks,
+      {
+        sourceContext: `${prepared.source.title} by ${prepared.source.artist}`,
+      },
     );
     sendJson(response, 200, { source: prepared.source, analysis });
   } catch (error) {

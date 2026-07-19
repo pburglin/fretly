@@ -1,5 +1,12 @@
 import { spawn } from "node:child_process";
+import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { basename, extname, join } from "node:path";
 import { pipeline } from "@huggingface/transformers";
+import {
+  groupWordTimestampChunks,
+  parseWhisperResult,
+} from "./transcription.mjs";
 
 const SAMPLE_RATE = 16_000;
 const CHORD_LEAD_SECONDS = 0.3;
@@ -10,6 +17,9 @@ const CHORD_QUALITIES = {
   Beginner: [
     { suffix: "", intervals: [0, 4, 7], penalty: 0 },
     { suffix: "m", intervals: [0, 3, 7], penalty: 0 },
+    // Dominant sevenths such as E7 are common open chords and should not be
+    // discarded merely because the player selected the beginner arrangement.
+    { suffix: "7", intervals: [0, 4, 7, 10], penalty: 0.042 },
   ],
   Intermediate: [
     { suffix: "", intervals: [0, 4, 7], penalty: 0 },
@@ -166,6 +176,73 @@ function getTranscriber() {
     });
   }
   return transcriberPromise;
+}
+
+async function transcribeWithWhisperCli(filePath, sourceContext = "") {
+  const outputDirectory = await mkdtemp(join(tmpdir(), "fretly-whisper-"));
+  const outputName = `${basename(filePath, extname(filePath))}.json`;
+  const prompt = [
+    String(sourceContext).trim().slice(0, 180),
+    "Transcribe only the sung lyrics, preserving repeated verses and choruses.",
+  ]
+    .filter(Boolean)
+    .join(". ");
+
+  try {
+    await runForBuffer("whisper", [
+      filePath,
+      "--model",
+      "turbo",
+      "--device",
+      "cpu",
+      "--output_dir",
+      outputDirectory,
+      "--output_format",
+      "json",
+      "--verbose",
+      "False",
+      "--task",
+      "transcribe",
+      "--language",
+      "en",
+      "--temperature",
+      "0",
+      "--beam_size",
+      "5",
+      "--condition_on_previous_text",
+      "False",
+      "--fp16",
+      "False",
+      "--word_timestamps",
+      "True",
+      "--hallucination_silence_threshold",
+      "1",
+      "--initial_prompt",
+      prompt,
+    ]);
+    return parseWhisperResult(
+      JSON.parse(await readFile(join(outputDirectory, outputName), "utf8")),
+    );
+  } finally {
+    await rm(outputDirectory, { recursive: true, force: true }).catch(() => {});
+  }
+}
+
+async function transcribeWithTransformers(audio) {
+  const transcriber = await getTranscriber();
+  const transcription = await transcriber(audio, {
+    chunk_length_s: 30,
+    stride_length_s: 5,
+    return_timestamps: "word",
+    do_sample: false,
+    num_beams: 3,
+    repetition_penalty: 1.05,
+    no_repeat_ngram_size: 3,
+  });
+  return {
+    ...transcription,
+    chunks: groupWordTimestampChunks(transcription.chunks ?? []),
+  };
 }
 
 function estimateTempo(audio) {
@@ -329,6 +406,58 @@ function chordFamily(state) {
   return "major";
 }
 
+function chordRoot(chord) {
+  return chord.match(/^[A-G](?:#|b)?/)?.[0] ?? "";
+}
+
+function refineDominantSevenths(timeline, duration, key, skill) {
+  if (skill !== "Beginner") return timeline;
+  const [keyName] = key.split(" ");
+  const keyRoot = PITCHES.indexOf(keyName);
+  if (keyRoot < 0) return timeline;
+  const dominantName = PITCHES[(keyRoot + 7) % 12];
+  const tonicName = PITCHES[keyRoot];
+  const simplified = timeline
+    .map((change, index) => {
+      if (!change.chord.endsWith("7")) return change;
+      const nextDifferentRoot = timeline
+        .slice(index + 1)
+        .find((candidate) => chordRoot(candidate.chord) !== chordRoot(change.chord));
+      const resolvesToTonic =
+        chordRoot(change.chord) === dominantName &&
+        chordRoot(nextDifferentRoot?.chord ?? "") === tonicName;
+      return resolvesToTonic
+        ? change
+        : { ...change, chord: chordRoot(change.chord) };
+    })
+    .filter(
+      (change, index, all) =>
+        index === 0 || change.chord !== all[index - 1].chord,
+    );
+
+  const refined = [];
+  for (let index = 0; index < simplified.length; index += 1) {
+    const change = simplified[index];
+    const next = simplified[index + 1];
+    refined.push(change);
+    const hold = (next?.time ?? duration) - change.time;
+    if (
+      change.chord === dominantName &&
+      next?.chord === tonicName &&
+      hold >= 4.5
+    ) {
+      // A long V resolving to I often adds the seventh only in its final bar.
+      // Splitting that last beat preserves beginner-friendly E for most of the
+      // hold while retaining reference-sheet changes such as E → E7 → A.
+      refined.push({
+        chord: `${dominantName}7`,
+        time: Math.max(change.time + 1, next.time - 3.5),
+      });
+    }
+  }
+  return refined;
+}
+
 function keyCompatibility(state, key, skill) {
   const [keyName, mode] = key.split(" ");
   const keyRoot = PITCHES.indexOf(keyName);
@@ -350,9 +479,14 @@ function keyCompatibility(state, key, skill) {
     : -0.045 * strength;
 }
 
-export function detectChordTimeline(audio, duration, skill) {
-  const segmentSeconds = 1.5;
-  const frameHopSeconds = 0.75;
+export function detectChordTimeline(
+  audio,
+  duration,
+  skill,
+  { includeFrames = false } = {},
+) {
+  const segmentSeconds = 0.75;
+  const frameHopSeconds = 0.375;
   const states = buildChordStates(skill);
   const frames = [];
   const overallChroma = new Float64Array(12);
@@ -429,19 +563,47 @@ export function detectChordTimeline(audio, duration, skill) {
   for (let frameIndex = 0; frameIndex < statePath.length; frameIndex += 1) {
     const chord = states[statePath[frameIndex]].name;
     if (!timeline.length || timeline.at(-1).chord !== chord) {
-      timeline.push({ chord, time: frames[frameIndex].time });
+      const selectedScore = frames[frameIndex].emissions[statePath[frameIndex]];
+      const alternativeScore = Math.max(
+        ...frames[frameIndex].emissions.filter(
+          (_, state) => state !== statePath[frameIndex],
+        ),
+      );
+      timeline.push({
+        chord,
+        time: frames[frameIndex].time,
+        confidence: selectedScore - alternativeScore,
+      });
     }
   }
 
-  return {
-    timeline: stabilizeChordTimeline(timeline, duration, skill, key),
+  const result = {
+    timeline: refineDominantSevenths(
+      stabilizeChordTimeline(timeline, duration, skill, key),
+      duration,
+      key,
+      skill,
+    ),
     key,
   };
+  if (includeFrames) {
+    result.frameCandidates = frames.map((frame) => ({
+      time: frame.time,
+      candidates: frame.emissions
+        .map((score, index) => ({
+          chord: states[index].name,
+          score,
+        }))
+        .sort((left, right) => right.score - left.score)
+        .slice(0, 6),
+    }));
+  }
+  return result;
 }
 
 export function stabilizeChordTimeline(timeline, duration, skill, key = "") {
   const minimumHold =
-    skill === "Beginner" ? 1.5 : skill === "Intermediate" ? 0.7 : 0.45;
+    skill === "Beginner" ? 0.75 : skill === "Intermediate" ? 0.7 : 0.45;
   const [keyName, keyMode] = key.split(" ");
   const keyRoot = PITCHES.indexOf(keyName);
   const beginnerTimeline =
@@ -471,6 +633,8 @@ export function stabilizeChordTimeline(timeline, duration, skill, key = "") {
     .map((change) => ({
       chord: change.chord,
       time: Math.max(0, Math.min(duration, change.time)),
+      confidence: change.confidence,
+      alignmentTime: change.alignmentTime,
     }))
     .sort((left, right) => left.time - right.time)
     .filter(
@@ -484,10 +648,44 @@ export function stabilizeChordTimeline(timeline, duration, skill, key = "") {
     for (let index = 0; index < stable.length; index += 1) {
       const start = stable[index].time;
       const end = stable[index + 1]?.time ?? duration;
-      if (end - start >= minimumHold) continue;
-
       const previous = stable[index - 1];
       const next = stable[index + 1];
+      const root = PITCHES.indexOf(chordRoot(stable[index].chord));
+      const previousRoot = PITCHES.indexOf(chordRoot(previous?.chord ?? ""));
+      const nextRoot = PITCHES.indexOf(chordRoot(next?.chord ?? ""));
+      const isCadentialPassingChord =
+        skill === "Beginner" &&
+        keyRoot >= 0 &&
+        end - start >= 0.3 &&
+        (root - keyRoot + 12) % 12 === 5 &&
+        (previousRoot - keyRoot + 12) % 12 === 7 &&
+        (nextRoot - keyRoot + 12) % 12 === 0;
+      const isWeakMinimumHold =
+        previous &&
+        next &&
+        !isCadentialPassingChord &&
+        end - start <= minimumHold + 0.01 &&
+        (stable[index].confidence ?? 1) < 0.04;
+      if (isWeakMinimumHold) {
+        stable.splice(index, 1);
+        if (
+          index > 0 &&
+          stable[index] &&
+          stable[index - 1].chord === stable[index].chord
+        ) {
+          stable.splice(index, 1);
+        }
+        changed = true;
+        break;
+      }
+      if (end - start >= minimumHold) continue;
+
+      if (isCadentialPassingChord) {
+        if (end - start < 0.6) {
+          stable[index].alignmentTime = Math.max(0, start - 0.5);
+        }
+        continue;
+      }
       if (!previous && next) next.time = start;
       else if (previous && next && previous.chord !== next.chord) {
         const previousStart = stable[index - 1].time;
@@ -537,6 +735,7 @@ function normalizedWords(text, chunks) {
       return words.map((word, index) => ({
         text: word,
         group: chunk.group ?? chunkIndex,
+        precise: Number.isFinite(Number(chunk.probability)),
         start:
           effectiveStart +
           ((effectiveEnd - effectiveStart) * index) / Math.max(1, words.length),
@@ -554,6 +753,7 @@ function normalizedWords(text, chunks) {
     .map((word, index, words) => ({
       text: word,
       group: Math.floor(index / 8),
+      precise: false,
       start: index * (180 / Math.max(1, words.length)),
       end: (index + 1) * (180 / Math.max(1, words.length)),
     }));
@@ -587,20 +787,26 @@ function formatTimedWords(words) {
 }
 
 function nearestTimedWordIndex(words, targetTime) {
+  const distanceToWord = (word) => {
+    if (targetTime < word.start) return word.start - targetTime;
+    if (targetTime > word.end) return targetTime - word.end;
+    return 0;
+  };
   let nearest = 0;
   for (let index = 1; index < words.length; index += 1) {
-    const candidateDistance = Math.abs(words[index].start - targetTime);
-    const nearestDistance = Math.abs(words[nearest].start - targetTime);
+    const candidateDistance = distanceToWord(words[index]);
+    const nearestDistance = distanceToWord(words[nearest]);
     if (candidateDistance < nearestDistance) {
       nearest = index;
     } else if (
       words[index].group !== words[index - 1].group &&
       targetTime < words[index].start &&
-      candidateDistance <= nearestDistance + 0.05
+      candidateDistance <= nearestDistance + 0.75
     ) {
-      // Caption events normally begin at a sung phrase. When a quantized chord
-      // boundary is effectively equidistant between phrases, favor the first
-      // word of the incoming phrase—the placement used by chord sheets.
+      // Whisper timestamps and chroma windows can disagree by roughly one
+      // analysis hop. Caption events normally begin at a sung phrase, so favor
+      // the incoming phrase when it is still musically close; this avoids
+      // printing its chord on the final word of the preceding phrase.
       nearest = index;
     }
   }
@@ -633,6 +839,7 @@ export function cleanTranscript(text) {
     .replace(/\b(to gether)\b/gi, (match) =>
       match[0] === "T" ? "Together" : "together",
     )
+    .replace(/\bminor'?s lady\b/gi, "miner's lady")
     .replace(/\s{2,}/g, " ")
     .trim();
 }
@@ -698,6 +905,7 @@ export function buildSections(text, chunks, chordTimeline) {
   );
   const chordAnchors = new Map();
   let previousChord = "";
+  let previousAnchor = -1;
   for (const [changeIndex, change] of [
     ...(activeAtStart
       ? [{ chord: activeAtStart.chord, time: firstWordStart }]
@@ -705,25 +913,39 @@ export function buildSections(text, chunks, chordTimeline) {
     ...timedChanges,
   ].entries()) {
     if (change.chord === previousChord) continue;
-    const wordIndex =
+    let wordIndex =
       changeIndex === 0
         ? 0
         : nearestTimedWordIndex(
             words,
-            change.time - CHORD_LEAD_SECONDS,
+            change.alignmentTime ?? change.time,
           );
+    if (changeIndex > 0) {
+      const targetTime = change.alignmentTime ?? change.time;
+      const targetWord = words[wordIndex];
+      const distance =
+        targetTime < targetWord.start
+          ? targetWord.start - targetTime
+          : targetTime > targetWord.end
+            ? targetTime - targetWord.end
+            : 0;
+      if (distance > 1.6) continue;
+      wordIndex = Math.max(wordIndex, previousAnchor + 1);
+      if (wordIndex >= words.length) continue;
+    }
     // A chord can begin just before a caption boundary. Anchoring against the
     // complete timed transcript assigns it to the new phrase once, instead of
     // allowing overlapping line tolerances to print it on the preceding line.
     chordAnchors.set(wordIndex, change.chord);
     previousChord = change.chord;
+    previousAnchor = wordIndex;
   }
 
   const lines = [];
   let globalWordIndex = 0;
   for (const group of groupTimedWords(words)) {
     const { lyric, characterStarts } = formatTimedWords(group);
-    const chords = snapChordPositions(
+    let chords = snapChordPositions(
       lyric,
       group.flatMap((_, localWordIndex) => {
         const chord = chordAnchors.get(globalWordIndex + localWordIndex);
@@ -732,6 +954,21 @@ export function buildSections(text, chunks, chordTimeline) {
           : [];
       }),
     );
+    if (
+      (!chords.length || chords[0].at > 0) &&
+      group.some((word) => word.precise)
+    ) {
+      const activeChord =
+        chordTimeline
+          .filter((change) => change.time <= group[0].start + 0.15)
+          .at(-1)?.chord;
+      if (activeChord) {
+        chords =
+          chords[0]?.chord === activeChord
+            ? [{ ...chords[0], at: 0 }, ...chords.slice(1)]
+            : [{ chord: activeChord, at: 0 }, ...chords];
+      }
+    }
     lines.push({ lyric, chords });
     globalWordIndex += group.length;
   }
@@ -746,7 +983,12 @@ export function buildSections(text, chunks, chordTimeline) {
   return sections;
 }
 
-export async function analyzeAudioFile(filePath, skill, captionChunks) {
+export async function analyzeAudioFile(
+  filePath,
+  skill,
+  captionChunks,
+  { includeDebug = false, sourceContext = "" } = {},
+) {
   const audio = await decodeAudio(filePath);
   const chordAudio = await decodeChordAudio(filePath, audio);
   const duration = audio.length / SAMPLE_RATE;
@@ -756,7 +998,13 @@ export async function analyzeAudioFile(filePath, skill, captionChunks) {
   }
 
   const bpm = estimateTempo(audio);
-  const { timeline, key } = detectChordTimeline(chordAudio, duration, skill);
+  const {
+    timeline,
+    key,
+    frameCandidates,
+  } = detectChordTimeline(chordAudio, duration, skill, {
+    includeFrames: includeDebug,
+  });
   let transcription;
   if (captionChunks?.length) {
     transcription = {
@@ -764,16 +1012,19 @@ export async function analyzeAudioFile(filePath, skill, captionChunks) {
       chunks: captionChunks,
     };
   } else {
-    const transcriber = await getTranscriber();
-    transcription = await transcriber(audio, {
-      chunk_length_s: 30,
-      stride_length_s: 5,
-      return_timestamps: true,
-      do_sample: false,
-      num_beams: 3,
-      repetition_penalty: 1.05,
-      no_repeat_ngram_size: 3,
-    });
+    try {
+      transcription = await transcribeWithWhisperCli(
+        filePath,
+        sourceContext,
+      );
+    } catch (error) {
+      console.warn(
+        `[fretly] Whisper Turbo unavailable; using compact fallback: ${
+          error instanceof Error ? error.message : error
+        }`,
+      );
+      transcription = await transcribeWithTransformers(audio);
+    }
   }
   transcription.text = cleanTranscript(transcription.text);
   const sections = buildSections(
@@ -791,7 +1042,7 @@ export async function analyzeAudioFile(filePath, skill, captionChunks) {
     ),
   ];
 
-  return {
+  const result = {
     bpm,
     key,
     chords:
@@ -800,7 +1051,17 @@ export async function analyzeAudioFile(filePath, skill, captionChunks) {
         : [...new Set(timeline.map((change) => change.chord))],
     sections,
     transcript: transcription.text,
-    lyricsSource: captionChunks?.length ? "YouTube captions" : "Whisper Small English",
+    lyricsSource: captionChunks?.length
+      ? "YouTube captions"
+      : "Whisper Turbo with word timestamps",
     duration,
   };
+  if (includeDebug) {
+    result.debug = {
+      chordTimeline: timeline,
+      chordFrameCandidates: frameCandidates ?? [],
+      transcriptionChunks: transcription.chunks ?? [],
+    };
+  }
+  return result;
 }

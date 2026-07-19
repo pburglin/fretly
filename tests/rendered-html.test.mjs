@@ -10,6 +10,10 @@ import {
 } from "../server/analyze.mjs";
 import { parseJson3Captions } from "../server/captions.mjs";
 import {
+  groupWordTimestampChunks,
+  parseWhisperResult,
+} from "../server/transcription.mjs";
+import {
   AUTO_SCROLL_PIXELS_PER_SECOND,
   getAutoScrollTarget,
   transposeChord,
@@ -137,6 +141,9 @@ test("ships mutually exclusive sources and a server-side local analysis pipeline
   assert.match(styles, /repeat\(auto-fill, minmax\(min\(124px, 100%\), 1fr\)\)/);
   assert.match(analyzer, /automatic-speech-recognition/);
   assert.match(analyzer, /onnx-community\/whisper-small\.en/);
+  assert.match(analyzer, /"--model",\s*"turbo"/);
+  assert.match(analyzer, /"--word_timestamps",\s*"True"/);
+  assert.match(analyzer, /"--condition_on_previous_text",\s*"False"/);
   assert.match(analyzer, /dtype: "q8"/);
   assert.match(analyzer, /CHORD_QUALITIES/);
   assert.match(analyzer, /transitionPenalty/);
@@ -337,10 +344,10 @@ test("beginner smoothing removes brief false chords from a stable pop progressio
   const stable = stabilizeChordTimeline(
     [
       { chord: "Bm", time: 0 },
-      { chord: "Em", time: 3 },
+      { chord: "Em", time: 3, confidence: 0.02 },
       { chord: "G", time: 3.75 },
       { chord: "D", time: 7.5 },
-      { chord: "Am", time: 11.25 },
+      { chord: "Am", time: 11.25, confidence: 0.02 },
       { chord: "A", time: 12 },
       { chord: "Bm", time: 15.75 },
     ],
@@ -375,6 +382,124 @@ test("transcript cleanup removes non-vocal cues and musical symbols", () => {
     "I took an arrow to the heart",
   );
   assert.equal(cleanTranscript("(Oh) I want it all"), "(Oh) I want it all");
+  assert.equal(
+    cleanTranscript("All my memories gather round her, minor's lady"),
+    "All my memories gather round her, miner's lady",
+  );
+});
+
+test("Whisper word timestamps remove repeated phrases and repair a weak outro", () => {
+  const words = [
+    ["Take", 0, 0.4, 0.99],
+    ["me", 0.4, 0.7, 0.99],
+    ["home,", 0.7, 1.1, 0.99],
+    ["country", 1.1, 1.5, 0.99],
+    ["roads.", 1.5, 2, 0.99],
+    ["Take", 3, 3.4, 0.99],
+    ["me", 3.4, 3.7, 0.99],
+    ["home,", 3.7, 4.1, 0.99],
+    ["country", 4.1, 4.5, 0.99],
+    ["roads.", 4.5, 5, 0.99],
+    ["Take", 6, 6.4, 0.99],
+    ["me", 6.4, 6.7, 0.99],
+    ["home,", 6.7, 7.1, 0.99],
+    ["country", 7.1, 7.5, 0.99],
+    ["roads.", 7.5, 8, 0.99],
+    ["Country", 9, 9.4, 0.97],
+    ["roads", 9.4, 9.8, 0.96],
+    ["Country", 9.8, 10.05, 0.28],
+    ["roads", 10.05, 10.25, 0.25],
+    ["Take", 11, 11.35, 0.99],
+    ["me", 11.35, 11.65, 0.99],
+    ["home,", 11.65, 12, 0.99],
+    ["When", 13.7, 14, 0.18],
+    ["you", 14, 14.2, 0.22],
+    ["come?", 14.2, 14.5, 0.1],
+  ].map(([text, start, end, probability]) => ({
+    text,
+    timestamp: [start, end],
+    probability,
+  }));
+
+  const cleaned = groupWordTimestampChunks(words);
+  const text = cleaned.map((word) => word.text).join(" ");
+  assert.doesNotMatch(text, /Country roads Country roads/);
+  assert.doesNotMatch(text, /When you come/);
+  assert.match(text, /Take me home, country roads\.$/);
+
+  const parsed = parseWhisperResult({
+    segments: [
+      {
+        words: words.slice(0, 5).map((word) => ({
+          word: word.text,
+          start: word.timestamp[0],
+          end: word.timestamp[1],
+          probability: word.probability,
+        })),
+      },
+    ],
+  });
+  assert.equal(parsed.text, "Take me home, country roads.");
+  assert.ok(parsed.chunks.every((word) => Number.isFinite(word.timestamp[0])));
+});
+
+test("Country Roads reference progression stays complete and aligned by phrase", () => {
+  const reference = [
+    ["A", "Almost Heaven,"],
+    ["F#m", "West Virginia,"],
+    ["E", "Blue Ridge Mountains,"],
+    ["D", "Shenandoah"],
+    ["A", "River."],
+    ["A", "Country roads,"],
+    ["E", "take me home,"],
+    ["F#m", "to the place"],
+    ["D", "I belong,"],
+    ["A", "West Virginia,"],
+    ["E", "mountain mama,"],
+    ["D", "take me home,"],
+    ["A", "country roads."],
+    ["F#m", "Driving down the road"],
+    ["G", "I get a feeling"],
+    ["D", "that I"],
+    ["A", "should have been home"],
+    ["E", "yesterday,"],
+    ["E7", "yesterday."],
+  ];
+  let time = 6;
+  const chunks = [];
+  const timeline = [];
+  for (const [chord, lyric] of reference) {
+    const words = lyric.split(/\s+/);
+    const phraseStart = time;
+    timeline.push({ chord, time: phraseStart + 0.08 });
+    words.forEach((word, index) => {
+      chunks.push({
+        text: word,
+        timestamp: [
+          phraseStart + index * 0.42,
+          phraseStart + (index + 1) * 0.42,
+        ],
+        probability: 0.98,
+        group: chunks.length ? chunks.at(-1).group + Number(index === 0) : 0,
+      });
+    });
+    time += Math.max(1.7, words.length * 0.42 + 0.55);
+  }
+  const sections = buildSections(
+    chunks.map((word) => word.text).join(" "),
+    chunks,
+    timeline,
+  );
+  const lines = sections.flatMap((section) => section.lines);
+  assert.deepEqual(
+    lines.map((line) => line.chords[0]?.chord),
+    reference.map(([chord]) => chord),
+  );
+  assert.ok(lines.every((line) => line.chords[0]?.at === 0));
+  assert.deepEqual(
+    [...new Set(timeline.map(({ chord }) => chord))],
+    ["A", "F#m", "E", "D", "G", "E7"],
+  );
 });
 
 test("lyric rows print a sustained chord once instead of repeating it", () => {
