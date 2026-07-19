@@ -317,7 +317,17 @@ legend { margin-bottom: 10px; color: var(--muted); font-size: 10px; font-weight:
 .local-song-art > span { width: 62px; height: 62px; display: grid; place-items: center; border: 1px solid rgba(255,255,255,.45); border-radius: 50%; font: italic 600 30px var(--font-serif), serif; margin-bottom: 7px; }
 .local-song-art strong { font: 600 18px var(--font-serif), serif; }
 .local-song-art small { color: rgba(255,255,255,.7); font-size: 9px; text-transform: uppercase; letter-spacing: .1em; }
-.back-link { display: block; border: 0; background: transparent; padding: 0; color: var(--muted); font-size: 11px; cursor: pointer; margin-bottom: 24px; }
+.song-title-actions { min-height: 32px; display: flex; align-items: center; flex-wrap: wrap; gap: 8px 14px; margin-bottom: 20px; }
+.back-link { border: 0; background: transparent; padding: 0; color: var(--muted); font-size: 11px; cursor: pointer; }
+.reanalyze-song { min-height: 30px; display: inline-flex; align-items: center; justify-content: center; gap: 7px; padding: 7px 12px; border: 1px solid var(--sage); border-radius: 999px; background: var(--card); color: var(--sage); font-size: 9px; font-weight: 750; white-space: nowrap; cursor: pointer; }
+.reanalyze-song:hover:not(:disabled) { background: var(--sage); color: white; }
+.reanalyze-song:disabled { min-width: 205px; background: var(--sage); color: white; cursor: wait; }
+.reanalyze-song .spinner { width: 11px; height: 11px; }
+.reanalysis-progress { height: 4px; margin-top: 18px; overflow: hidden; border-radius: 999px; background: #ded9cd; }
+.reanalysis-progress span { display: block; height: 100%; border-radius: inherit; background: var(--coral); transition: width .4s ease; }
+.reanalysis-message { margin: 16px 0 0; padding: 10px 13px; border: 1px solid; border-radius: 9px; font-size: 10px; }
+.reanalysis-message.success { border-color: #b9c9b7; background: #f2f7ef; color: #36523a; }
+.reanalysis-message.error { border-color: #e7b7aa; background: #fff4ef; color: var(--coral-dark); }
 .song-title-block h1 { margin: 9px 0 6px; font: 500 clamp(38px, 4.5vw, 62px)/1 var(--font-serif), serif; letter-spacing: -.04em; }
 .song-title-block > p { color: var(--muted); margin: 0 0 25px; font: italic 17px var(--font-serif), serif; }
 .song-stats { display: flex; flex-wrap: wrap; gap: 18px 26px; }
@@ -398,18 +408,27 @@ legend { margin-bottom: 10px; color: var(--muted); font-size: 10px; font-weight:
 .scroll-control.active .scroll-toggle { background: var(--sage); color: white; }
 .capo-toggle {
   margin-left: auto;
-  min-width: 56px;
+  min-width: 62px;
   height: 31px;
+  flex: 0 0 auto;
+  display: inline-grid;
+  place-items: center;
+  padding: 0 10px;
   border: 1px solid var(--coral);
   border-radius: 999px;
   background: transparent;
   color: var(--coral-dark);
   font-size: 9px;
   font-weight: 750;
+  line-height: 1;
+  white-space: nowrap;
   cursor: pointer;
 }
+.capo-control .control-copy > strong { overflow: hidden; text-overflow: ellipsis; }
+.capo-toggle:hover { background: #fff0e9; }
 .capo-control.active .control-icon { background: #fbe5dc; color: var(--coral-dark); }
 .capo-control.active .capo-toggle { background: var(--coral); color: white; }
+.capo-control.active .capo-toggle:hover { background: var(--coral-dark); }
 .capo-advice-note { display: flex; align-items: center; gap: 12px; margin-top: 12px; padding: 12px 15px; border: 1px solid #e8b6a6; border-radius: 11px; background: #fff5ef; color: var(--muted); }
 .capo-advice-note > span { width: 30px; height: 30px; flex: 0 0 auto; display: grid; place-items: center; border-radius: 50%; background: var(--coral); color: white; font-size: 16px; }
 .capo-advice-note p { margin: 0; font-size: 9px; line-height: 1.5; }
@@ -567,6 +586,7 @@ legend { margin-bottom: 10px; color: var(--muted); font-size: 10px; font-weight:
   .workflow-strip > span { border-right: 0; }
   .song-hero { gap: 28px; }
   .song-title-block h1 { font-size: 43px; }
+  .song-title-actions { align-items: flex-start; flex-direction: column; }
   .song-stats { gap: 13px; }
   .song-stats span { padding-right: 13px; }
   .practice-controls { grid-template-columns: 1fr; padding: 6px; }
@@ -603,6 +623,9 @@ legend { margin-bottom: 10px; color: var(--muted); font-size: 10px; font-weight:
   .practice-controls,
   .thumbnail-wrap,
   .back-link,
+  .song-title-actions,
+  .reanalysis-progress,
+  .reanalysis-message,
   .video-player,
   .view-toggle,
   .edit-sheet-button,

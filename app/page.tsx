@@ -351,6 +351,8 @@ export default function Home() {
   const [progress, setProgress] = useState(0);
   const [analysisStatus, setAnalysisStatus] = useState("");
   const [error, setError] = useState("");
+  const [reanalyzingId, setReanalyzingId] = useState<string | null>(null);
+  const [reanalysisMessage, setReanalysisMessage] = useState("");
   const [playerOpen, setPlayerOpen] = useState(false);
   const [search, setSearch] = useState("");
   const [archiveOpen, setArchiveOpen] = useState(true);
@@ -532,6 +534,7 @@ export default function Home() {
 
   const openSong = (id: string) => {
     setSelectedId(id);
+    setReanalysisMessage("");
     setPlayerOpen(false);
     setAutoScrollOn(false);
     setEditMode(false);
@@ -543,12 +546,97 @@ export default function Home() {
 
   const newAnalysis = () => {
     setSelectedId(null);
+    setReanalysisMessage("");
     setPlayerOpen(false);
     setAutoScrollOn(false);
     setEditMode(false);
     setDraftSections([]);
     setEditError("");
     window.history.replaceState(null, "", window.location.pathname);
+  };
+
+  const reanalyzeSong = async () => {
+    if (!selectedSong || reanalyzingId) return;
+    const youtubeUrl =
+      selectedSong.youtubeUrl ||
+      (selectedSong.videoId
+        ? `https://www.youtube.com/watch?v=${selectedSong.videoId}`
+        : "");
+    if (!youtubeUrl) {
+      setReanalysisMessage(
+        "Reanalysis is available for archived YouTube songs that still have their video URL.",
+      );
+      return;
+    }
+
+    const archivedSong = selectedSong;
+    setReanalyzingId(archivedSong.id);
+    setReanalysisMessage("");
+    setProgress(8);
+    setAnalysisStatus("Fetching the YouTube audio on this laptop");
+    setAutoScrollOn(false);
+    setEditMode(false);
+
+    try {
+      const form = new FormData();
+      form.set("mode", "youtube");
+      form.set("skill", archivedSong.skill);
+      form.set("youtubeUrl", youtubeUrl);
+      setProgress(22);
+      setAnalysisStatus("Reprocessing lyrics and chord changes");
+
+      const response = await fetch(`${LOCAL_API_URL}/api/analyze`, {
+        method: "POST",
+        body: form,
+      });
+      const payload = (await response.json()) as
+        | ServerAnalysisResponse
+        | { error: string };
+      if (!response.ok || "error" in payload) {
+        throw new Error(
+          "error" in payload ? payload.error : "Local reanalysis failed.",
+        );
+      }
+
+      const refreshedSong: Song = {
+        ...archivedSong,
+        videoId: payload.source.videoId,
+        youtubeUrl: payload.source.youtubeUrl || youtubeUrl,
+        title: payload.source.title,
+        artist: payload.source.artist,
+        key: payload.analysis.key,
+        bpm: payload.analysis.bpm,
+        chords: payload.analysis.chords,
+        sections: payload.analysis.sections,
+        processedAt: new Date().toISOString(),
+        transposeSteps: 0,
+        capoFret: 0,
+        sourceKind: "youtube",
+      };
+      setProgress(100);
+      setAnalysisStatus("Latest analysis ready");
+      setSongs((current) =>
+        current.map((song) =>
+          song.id === archivedSong.id ? refreshedSong : song,
+        ),
+      );
+      setPlayerOpen(false);
+      setDraftSections([]);
+      setEditError("");
+      setReanalysisMessage(
+        "Song updated with the latest transcription and chord analysis.",
+      );
+    } catch (analysisError) {
+      setReanalysisMessage(
+        analysisError instanceof Error
+          ? analysisError.message
+          : "The laptop analysis server could not reanalyze this song.",
+      );
+    } finally {
+      setReanalyzingId(null);
+      setAnalysisStatus("");
+      setProgress(0);
+    }
   };
 
   const removeSong = (id: string) => {
@@ -938,7 +1026,27 @@ export default function Home() {
                   )}
                 </div>
                 <div className="song-title-block">
-                  <button className="back-link" onClick={newAnalysis}>← New analysis</button>
+                  <div className="song-title-actions">
+                    <button className="back-link" onClick={newAnalysis}>
+                      ← New analysis
+                    </button>
+                    {selectedSong.videoId && (
+                      <button
+                        className="reanalyze-song"
+                        onClick={reanalyzeSong}
+                        disabled={reanalyzingId !== null}
+                      >
+                        {reanalyzingId === selectedSong.id ? (
+                          <>
+                            <span className="spinner" />
+                            {analysisStatus} · {progress}%
+                          </>
+                        ) : (
+                          <>↻ Reanalyze song</>
+                        )}
+                      </button>
+                    )}
+                  </div>
                   <span className="eyebrow coral">Ready to play</span>
                   <h1>{selectedSong.title}</h1>
                   <p>{selectedSong.artist}</p>
@@ -962,6 +1070,27 @@ export default function Home() {
                   </div>
                 </div>
               </div>
+
+              {reanalyzingId === selectedSong.id && (
+                <div
+                  className="reanalysis-progress"
+                  aria-label={`Reanalysis ${progress}% complete`}
+                >
+                  <span style={{ width: `${progress}%` }} />
+                </div>
+              )}
+              {reanalysisMessage && (
+                <p
+                  className={`reanalysis-message ${
+                    reanalysisMessage.startsWith("Song updated")
+                      ? "success"
+                      : "error"
+                  }`}
+                  role="status"
+                >
+                  {reanalysisMessage}
+                </p>
+              )}
 
               {playerOpen && selectedSong.videoId && (
                 <div className="video-player">
@@ -1015,17 +1144,22 @@ export default function Home() {
                   <div className="control-copy">
                     <span className="eyebrow">Capo advisor</span>
                     <strong>
-                      {capoFret ? `Capo on fret ${capoFret}` : "Simplify chord shapes"}
+                      {capoFret ? `Capo fret ${capoFret}` : "Easier chords"}
                     </strong>
                     <small>
                       {capoFret
                         ? `${transposeKey(selectedSong.key, chordShapeSteps).replace(" major", "")} shapes · sounds in ${selectedSong.key.replace(" major", "")}`
-                        : "Find familiar shapes with fewer barre chords"}
+                        : "Fewer barre chords"}
                     </small>
                   </div>
                   <button
                     className="capo-toggle"
                     onClick={capoFret ? removeCapo : useCapoAdvisor}
+                    aria-label={
+                      capoFret
+                        ? "Remove capo arrangement"
+                        : "Get a capo recommendation"
+                    }
                   >
                     {capoFret ? "Remove" : "Advise"}
                   </button>

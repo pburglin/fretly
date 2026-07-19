@@ -110,6 +110,11 @@ test("ships mutually exclusive sources and a server-side local analysis pipeline
   assert.match(page, /window\.alert/);
   assert.match(page, /const chordShapeSteps = transposeSteps - capoFret/);
   assert.match(page, /Capo advisor/);
+  assert.match(page, /↻ Reanalyze song/);
+  assert.match(page, /const reanalyzeSong = async/);
+  assert.match(page, /song\.id === archivedSong\.id \? refreshedSong : song/);
+  assert.match(page, /Song updated with the latest transcription and chord analysis/);
+  assert.match(page, /Get a capo recommendation/);
   assert.match(page, /className="chord-only-view"/);
   assert.match(page, /Print chord view/);
   assert.match(page, /buildChordRows\(section\.lines\)/);
@@ -118,6 +123,8 @@ test("ships mutually exclusive sources and a server-side local analysis pipeline
   assert.match(styles, /\.chord-view-selected \.song-hero/);
   assert.match(styles, /\.chord-parts-grid/);
   assert.match(styles, /\.capo-advice-note/);
+  assert.match(styles, /\.reanalyze-song/);
+  assert.match(styles, /\.capo-toggle \{[\s\S]*flex: 0 0 auto/);
   assert.match(styles, /\.chord-reference:hover \.chord-tooltip/);
   assert.match(styles, /\.fretboard \{ display: block/);
   assert.match(styles, /\.chord-tooltip \{[\s\S]*background: #fffef9/);
