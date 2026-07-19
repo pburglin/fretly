@@ -13,6 +13,7 @@ import {
 const PORT = Number(process.env.FRETLY_API_PORT || 8788);
 const MAX_UPLOAD_BYTES = 300 * 1024 * 1024;
 const VALID_SKILLS = new Set(["Beginner", "Intermediate", "Expert"]);
+const VALID_INSTRUMENTS = new Set(["guitar", "bass"]);
 
 function runForText(command, args) {
   return new Promise((resolve, reject) => {
@@ -202,7 +203,11 @@ const server = createServer(async (request, response) => {
     const form = await parseForm(request);
     const mode = String(form.get("mode") ?? "");
     const skill = String(form.get("skill") ?? "");
+    const instrument = String(form.get("instrument") ?? "guitar");
     if (!VALID_SKILLS.has(skill)) throw new Error("Choose a valid playing level.");
+    if (!VALID_INSTRUMENTS.has(instrument)) {
+      throw new Error("Choose guitar or bass guitar.");
+    }
     if (mode !== "youtube" && mode !== "file") {
       throw new Error("Choose YouTube or a local file.");
     }
@@ -218,6 +223,7 @@ const server = createServer(async (request, response) => {
       prepared.captionChunks,
       {
         sourceContext: `${prepared.source.title} by ${prepared.source.artist}`,
+        instrument,
       },
     );
     sendJson(response, 200, { source: prepared.source, analysis });

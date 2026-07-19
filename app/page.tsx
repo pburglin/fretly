@@ -2,6 +2,7 @@
 
 import { FormEvent, useEffect, useMemo, useRef, useState } from "react";
 import { adviseCapo } from "./capo";
+import { BASS_SKILL_COPY, buildBassPattern } from "./bass";
 import { buildChordRows } from "./chord-view";
 import { parseSection, serializeSection } from "./editor";
 import {
@@ -14,6 +15,7 @@ import {
 type SkillLevel = "Beginner" | "Intermediate" | "Expert";
 type DisplayMode = "inline" | "stacked" | "chords";
 type InputMode = "youtube" | "file";
+type Instrument = "guitar" | "bass";
 
 type LyricLine = {
   lyric: string;
@@ -29,17 +31,30 @@ type Song = {
   key: string;
   bpm: number;
   skill: SkillLevel;
+  instrument: Instrument;
   chords: string[];
   sections: { label: string; lines: LyricLine[] }[];
   processedAt: string;
   transposeSteps?: number;
   capoFret?: number;
   sourceKind?: InputMode;
+  bassGuide?: BassGuide;
+};
+
+type BassGuide = {
+  tuning: string;
+  title: string;
+  instruction: string;
+  count: string;
+  technique: string;
+  chordPlans: { chord: string; root: string; notes: string[] }[];
 };
 
 type AnalysisResult = Pick<Song, "bpm" | "key" | "chords" | "sections"> & {
   transcript: string;
   duration: number;
+  instrument?: Instrument;
+  bassGuide?: BassGuide;
 };
 
 type ServerAnalysisResponse = {
@@ -200,34 +215,121 @@ function ChordDiagram({
   );
 }
 
+function BassPatternCard({
+  chord,
+  originalChord,
+  skill,
+  compact = false,
+}: {
+  chord: string;
+  originalChord?: string;
+  skill: SkillLevel;
+  compact?: boolean;
+}) {
+  const pattern = buildBassPattern(chord, skill);
+  const strings = ["G", "D", "A", "E"] as const;
+  return (
+    <span
+      className={`bass-card ${compact ? "compact" : ""}`}
+      aria-label={`${chord} bass pattern: ${pattern.notes.join(", ")}`}
+    >
+      <strong>{chord}</strong>
+      {originalChord && originalChord !== chord && (
+        <small className="original-chord">Original {originalChord}</small>
+      )}
+      <span className="bass-note-sequence">
+        {pattern.notes.join(" · ")}
+      </span>
+      <span className="bass-neck" aria-hidden="true">
+        {strings.map((string) => (
+          <span className="bass-string-row" key={string}>
+            <b>{string}</b>
+            {Array.from({ length: 8 }, (_, fret) => {
+              const point = pattern.points.find(
+                (candidate) =>
+                  candidate.string === string && candidate.fret === fret,
+              );
+              return (
+                <i
+                  className={`${point ? "played" : ""} ${
+                    point?.role === "Root" ? "root" : ""
+                  }`}
+                  key={fret}
+                  title={point ? `${point.note} · ${point.role}` : undefined}
+                >
+                  {point ? point.note : ""}
+                </i>
+              );
+            })}
+          </span>
+        ))}
+      </span>
+      <small className="bass-pattern-hint">
+        {skill === "Beginner"
+          ? "Play the root"
+          : skill === "Intermediate"
+            ? "Root · fifth · octave"
+            : "Outline the chord tones"}
+      </small>
+    </span>
+  );
+}
+
 function ChordReference({
   chord,
   originalChord,
   className = "",
+  instrument = "guitar",
+  skill = "Beginner",
 }: {
   chord: string;
   originalChord: string;
   className?: string;
+  instrument?: Instrument;
+  skill?: SkillLevel;
 }) {
   return (
     <span
-      className={`chord-reference ${className}`}
+      className={`chord-reference ${
+        instrument === "bass" ? "bass-reference" : ""
+      } ${className}`}
       tabIndex={0}
-      aria-label={`${chord} chord${chord !== originalChord ? `, originally ${originalChord}` : ""}`}
+      aria-label={`${chord} ${instrument === "bass" ? "bass cue" : "chord"}${
+        chord !== originalChord ? `, originally ${originalChord}` : ""
+      }`}
     >
       <span className="chord-reference-label">{chord}</span>
       <span className="chord-tooltip" role="tooltip">
-        <ChordDiagram
-          chord={chord}
-          originalChord={chord !== originalChord ? originalChord : undefined}
-          compact
-        />
+        {instrument === "bass" ? (
+          <BassPatternCard
+            chord={chord}
+            originalChord={chord !== originalChord ? originalChord : undefined}
+            skill={skill}
+            compact
+          />
+        ) : (
+          <ChordDiagram
+            chord={chord}
+            originalChord={chord !== originalChord ? originalChord : undefined}
+            compact
+          />
+        )}
       </span>
     </span>
   );
 }
 
-function InlineLine({ line, chordSteps }: { line: LyricLine; chordSteps: number }) {
+function InlineLine({
+  line,
+  chordSteps,
+  instrument,
+  skill,
+}: {
+  line: LyricLine;
+  chordSteps: number;
+  instrument: Instrument;
+  skill: SkillLevel;
+}) {
   const elements: React.ReactNode[] = [];
   let cursor = 0;
   line.chords.forEach((change, index) => {
@@ -238,6 +340,8 @@ function InlineLine({ line, chordSteps }: { line: LyricLine; chordSteps: number 
         chord={transposeChord(change.chord, chordSteps)}
         originalChord={change.chord}
         className="inline-chord"
+        instrument={instrument}
+        skill={skill}
         key={`${change.chord}-${index}`}
       />,
     );
@@ -247,7 +351,17 @@ function InlineLine({ line, chordSteps }: { line: LyricLine; chordSteps: number 
   return <p className="inline-line">{elements}</p>;
 }
 
-function StackedLine({ line, chordSteps }: { line: LyricLine; chordSteps: number }) {
+function StackedLine({
+  line,
+  chordSteps,
+  instrument,
+  skill,
+}: {
+  line: LyricLine;
+  chordSteps: number;
+  instrument: Instrument;
+  skill: SkillLevel;
+}) {
   const rowLength = Math.max(line.lyric.length + 8, 48);
   return (
     <div className="stacked-line">
@@ -261,6 +375,8 @@ function StackedLine({ line, chordSteps }: { line: LyricLine; chordSteps: number
             <ChordReference
               chord={transposeChord(change.chord, chordSteps)}
               originalChord={change.chord}
+              instrument={instrument}
+              skill={skill}
             />
           </span>
         ))}
@@ -284,7 +400,9 @@ function ChordOnlyView({
   return (
     <div className="chord-only-view">
       <header className="chord-view-print-header">
-        <span>Fretly chord view</span>
+        <span>
+          Fretly {song.instrument === "bass" ? "bass roadmap" : "chord view"}
+        </span>
         <h1>{song.title}</h1>
         <p>
           {song.artist} ·{" "}
@@ -319,6 +437,8 @@ function ChordOnlyView({
                           <ChordReference
                             chord={transposeChord(originalChord, chordSteps)}
                             originalChord={originalChord}
+                            instrument={song.instrument}
+                            skill={song.skill}
                           />
                           {chordIndex < row.length - 1 && (
                             <span className="chord-comma">,</span>
@@ -345,6 +465,7 @@ export default function Home() {
   const [url, setUrl] = useState("");
   const [mediaFile, setMediaFile] = useState<File | null>(null);
   const [inputMode, setInputMode] = useState<InputMode>("youtube");
+  const [instrument, setInstrument] = useState<Instrument>("guitar");
   const [skill, setSkill] = useState<SkillLevel>("Beginner");
   const [displayMode, setDisplayMode] = useState<DisplayMode>("inline");
   const [isAnalyzing, setIsAnalyzing] = useState(false);
@@ -372,6 +493,7 @@ export default function Home() {
           transposeSteps: song.transposeSteps ?? 0,
           capoFret: song.capoFret ?? 0,
           sourceKind: song.sourceKind ?? (song.videoId ? "youtube" : "file"),
+          instrument: song.instrument ?? "guitar",
         }));
         setSongs(parsed);
         const hashId = window.location.hash.replace("#song=", "");
@@ -433,7 +555,8 @@ export default function Home() {
 
   const selectedSong = songs.find((song) => song.id === selectedId) ?? null;
   const transposeSteps = selectedSong?.transposeSteps ?? 0;
-  const capoFret = selectedSong?.capoFret ?? 0;
+  const capoFret =
+    selectedSong?.instrument === "bass" ? 0 : selectedSong?.capoFret ?? 0;
   const chordShapeSteps = transposeSteps - capoFret;
   const capoShapes =
     selectedSong && capoFret
@@ -476,6 +599,7 @@ export default function Home() {
       const form = new FormData();
       form.set("mode", inputMode);
       form.set("skill", skill);
+      form.set("instrument", instrument);
       if (inputMode === "youtube") {
         form.set("youtubeUrl", url.trim());
       } else if (mediaFile) {
@@ -483,7 +607,11 @@ export default function Home() {
       }
 
       setProgress(22);
-      setAnalysisStatus("Transcribing lyrics and mapping chord changes");
+      setAnalysisStatus(
+        instrument === "bass"
+          ? "Transcribing lyrics and building the bass roadmap"
+          : "Transcribing lyrics and mapping chord changes",
+      );
       const response = await fetch(`${LOCAL_API_URL}/api/analyze`, {
         method: "POST",
         body: form,
@@ -504,15 +632,19 @@ export default function Home() {
         key: payload.analysis.key,
         bpm: payload.analysis.bpm,
         skill,
+        instrument,
         chords: payload.analysis.chords,
         sections: payload.analysis.sections,
+        bassGuide: payload.analysis.bassGuide,
         processedAt: new Date().toISOString(),
         transposeSteps: 0,
         capoFret: 0,
         sourceKind: payload.source.kind,
       };
       setProgress(100);
-      setAnalysisStatus("Chord sheet ready");
+      setAnalysisStatus(
+        instrument === "bass" ? "Bass roadmap ready" : "Chord sheet ready",
+      );
       setSongs((current) => [song, ...current]);
       setSelectedId(song.id);
       window.location.hash = `song=${song.id}`;
@@ -581,9 +713,14 @@ export default function Home() {
       const form = new FormData();
       form.set("mode", "youtube");
       form.set("skill", archivedSong.skill);
+      form.set("instrument", archivedSong.instrument ?? "guitar");
       form.set("youtubeUrl", youtubeUrl);
       setProgress(22);
-      setAnalysisStatus("Reprocessing lyrics and chord changes");
+      setAnalysisStatus(
+        archivedSong.instrument === "bass"
+          ? "Reprocessing lyrics and bass guidance"
+          : "Reprocessing lyrics and chord changes",
+      );
 
       const response = await fetch(`${LOCAL_API_URL}/api/analyze`, {
         method: "POST",
@@ -608,6 +745,8 @@ export default function Home() {
         bpm: payload.analysis.bpm,
         chords: payload.analysis.chords,
         sections: payload.analysis.sections,
+        instrument: archivedSong.instrument ?? "guitar",
+        bassGuide: payload.analysis.bassGuide,
         processedAt: new Date().toISOString(),
         transposeSteps: 0,
         capoFret: 0,
@@ -624,7 +763,9 @@ export default function Home() {
       setDraftSections([]);
       setEditError("");
       setReanalysisMessage(
-        "Song updated with the latest transcription and chord analysis.",
+        archivedSong.instrument === "bass"
+          ? "Song updated with the latest transcription and bass analysis."
+          : "Song updated with the latest transcription and chord analysis.",
       );
     } catch (analysisError) {
       setReanalysisMessage(
@@ -769,7 +910,7 @@ export default function Home() {
         selectedSong && displayMode === "chords"
           ? "chord-view-selected"
           : ""
-      }`}
+      } ${selectedSong?.instrument === "bass" ? "bass-song" : ""}`}
     >
       <header className="topbar">
         <button className="brand" onClick={newAnalysis} aria-label="Fretly home">
@@ -832,6 +973,7 @@ export default function Home() {
                           <strong>{song.title}</strong>
                           <small>{song.artist}</small>
                           <em>
+                            {song.instrument === "bass" ? "Bass" : "Guitar"} ·{" "}
                             {song.skill} ·{" "}
                             {transposeKey(song.key, song.transposeSteps ?? 0).replace(" major", "")}
                             {(song.capoFret ?? 0) > 0
@@ -874,8 +1016,8 @@ export default function Home() {
                 <span className="eyebrow coral">Listen · Learn · Play</span>
                 <h1>Turn any song into<br /><em>your next session.</em></h1>
                 <p>
-                  Choose a YouTube link or a media file and get a guitar-ready
-                  arrangement with synchronized chords and lyrics.
+                  Choose a YouTube link or a media file and get a guitar- or
+                  bass-ready arrangement synchronized with the lyrics.
                 </p>
               </div>
 
@@ -950,6 +1092,35 @@ export default function Home() {
                   </label>
                 )}
                 {error && <p className="field-error" id="url-error">{error}</p>}
+                <fieldset className="instrument-fieldset">
+                  <legend>Choose your instrument</legend>
+                  <div className="instrument-picker">
+                    <label className={instrument === "guitar" ? "selected" : ""}>
+                      <input
+                        type="radio"
+                        name="instrument"
+                        value="guitar"
+                        checked={instrument === "guitar"}
+                        onChange={() => setInstrument("guitar")}
+                      />
+                      <span className="instrument-icon" aria-hidden="true">♮</span>
+                      <strong>Guitar</strong>
+                      <small>Chords, shapes, capo & strumming</small>
+                    </label>
+                    <label className={instrument === "bass" ? "selected" : ""}>
+                      <input
+                        type="radio"
+                        name="instrument"
+                        value="bass"
+                        checked={instrument === "bass"}
+                        onChange={() => setInstrument("bass")}
+                      />
+                      <span className="instrument-icon bass" aria-hidden="true">𝄢</span>
+                      <strong>Bass guitar</strong>
+                      <small>Root notes, fret positions & groove</small>
+                    </label>
+                  </div>
+                </fieldset>
                 <fieldset>
                   <legend>Choose your playing level</legend>
                   <div className="skill-picker">
@@ -965,7 +1136,13 @@ export default function Home() {
                         <span className="level-icon">{level === "Beginner" ? "I" : level === "Intermediate" ? "II" : "III"}</span>
                         <strong>{level}</strong>
                         <small>
-                          {level === "Beginner" ? "Open chords" : level === "Intermediate" ? "Richer voicings" : "Full harmony"}
+                          {instrument === "bass"
+                            ? BASS_SKILL_COPY[level]
+                            : level === "Beginner"
+                              ? "Open chords"
+                              : level === "Intermediate"
+                                ? "Richer voicings"
+                                : "Full harmony"}
                         </small>
                       </label>
                     ))}
@@ -975,7 +1152,10 @@ export default function Home() {
                   {isAnalyzing ? (
                     <><span className="spinner" /> {analysisStatus} · {progress}%</>
                   ) : (
-                    <>Analyze {inputMode === "youtube" ? "YouTube song" : "local file"} <span>→</span></>
+                    <>
+                      Analyze for {instrument === "bass" ? "bass" : "guitar"}{" "}
+                      <span>→</span>
+                    </>
                   )}
                 </button>
                 {isAnalyzing && (
@@ -1077,6 +1257,14 @@ export default function Home() {
                     )}
                     <span><small>TEMPO</small><strong>{selectedSong.bpm} <i>BPM</i></strong></span>
                     <span><small>LEVEL</small><strong>{selectedSong.skill}</strong></span>
+                    <span>
+                      <small>INSTRUMENT</small>
+                      <strong>
+                        {selectedSong.instrument === "bass"
+                          ? "Bass guitar"
+                          : "Guitar"}
+                      </strong>
+                    </span>
                   </div>
                 </div>
               </div>
@@ -1113,7 +1301,12 @@ export default function Home() {
                 </div>
               )}
 
-              <section className="practice-controls" aria-label="Practice controls">
+              <section
+                className={`practice-controls ${
+                  selectedSong.instrument === "bass" ? "bass-controls" : ""
+                }`}
+                aria-label="Practice controls"
+              >
                 <div className="practice-control transpose-control">
                   <span className="control-icon">♮</span>
                   <div className="control-copy">
@@ -1149,31 +1342,33 @@ export default function Home() {
                   </div>
                 </div>
 
-                <div className={`practice-control capo-control ${capoFret ? "active" : ""}`}>
-                  <span className="control-icon">⌃</span>
-                  <div className="control-copy">
-                    <span className="eyebrow">Capo advisor</span>
-                    <strong>
-                      {capoFret ? `Capo fret ${capoFret}` : "Easier chords"}
-                    </strong>
-                    <small>
-                      {capoFret
-                        ? `${transposeKey(selectedSong.key, chordShapeSteps).replace(" major", "")} shapes · sounds in ${selectedSong.key.replace(" major", "")}`
-                        : "Fewer barre chords"}
-                    </small>
+                {selectedSong.instrument === "guitar" && (
+                  <div className={`practice-control capo-control ${capoFret ? "active" : ""}`}>
+                    <span className="control-icon">⌃</span>
+                    <div className="control-copy">
+                      <span className="eyebrow">Capo advisor</span>
+                      <strong>
+                        {capoFret ? `Capo fret ${capoFret}` : "Easier chords"}
+                      </strong>
+                      <small>
+                        {capoFret
+                          ? `${transposeKey(selectedSong.key, chordShapeSteps).replace(" major", "")} shapes · sounds in ${selectedSong.key.replace(" major", "")}`
+                          : "Fewer barre chords"}
+                      </small>
+                    </div>
+                    <button
+                      className="capo-toggle"
+                      onClick={capoFret ? removeCapo : useCapoAdvisor}
+                      aria-label={
+                        capoFret
+                          ? "Remove capo arrangement"
+                          : "Get a capo recommendation"
+                      }
+                    >
+                      {capoFret ? "Remove" : "Advise"}
+                    </button>
                   </div>
-                  <button
-                    className="capo-toggle"
-                    onClick={capoFret ? removeCapo : useCapoAdvisor}
-                    aria-label={
-                      capoFret
-                        ? "Remove capo arrangement"
-                        : "Get a capo recommendation"
-                    }
-                  >
-                    {capoFret ? "Remove" : "Advise"}
-                  </button>
-                </div>
+                )}
 
                 <div className={`practice-control scroll-control ${autoScrollOn ? "active" : ""}`}>
                   <span className="control-icon">↧</span>
@@ -1206,17 +1401,23 @@ export default function Home() {
                 <button className="print-control" onClick={() => window.print()}>
                   <span>▧</span>
                   <strong>
-                    {displayMode === "chords" ? "Print chord view" : "Print song"}
+                    {displayMode === "chords"
+                      ? selectedSong.instrument === "bass"
+                        ? "Print bass roadmap"
+                        : "Print chord view"
+                      : "Print song"}
                   </strong>
                   <small>
                     {displayMode === "chords"
                       ? "Compact progressions only"
-                      : "Details, shapes & sheet"}
+                      : selectedSong.instrument === "bass"
+                        ? "Details, note maps & sheet"
+                        : "Details, shapes & sheet"}
                   </small>
                 </button>
               </section>
 
-              {capoFret > 0 && (
+              {selectedSong.instrument === "guitar" && capoFret > 0 && (
                 <div className="capo-advice-note" role="status">
                   <span>⌃</span>
                   <p>
@@ -1228,16 +1429,67 @@ export default function Home() {
                 </div>
               )}
 
+              {selectedSong.instrument === "bass" && selectedSong.bassGuide && (
+                <section className="bass-guide" aria-label="Bass playing plan">
+                  <div className="bass-guide-heading">
+                    <span className="bass-guide-mark">𝄢</span>
+                    <div>
+                      <span className="eyebrow">Bass playing plan</span>
+                      <h2>{selectedSong.bassGuide.title}</h2>
+                    </div>
+                    <span className="bass-tuning">
+                      <small>STANDARD TUNING</small>
+                      <strong>{selectedSong.bassGuide.tuning}</strong>
+                    </span>
+                  </div>
+                  <div className="bass-guide-grid">
+                    <p>
+                      <small>YOUR PART</small>
+                      <strong>{selectedSong.bassGuide.instruction}</strong>
+                    </p>
+                    <p>
+                      <small>COUNT IT</small>
+                      <b>{selectedSong.bassGuide.count}</b>
+                    </p>
+                    <p>
+                      <small>TECHNIQUE</small>
+                      <strong>{selectedSong.bassGuide.technique}</strong>
+                    </p>
+                  </div>
+                </section>
+              )}
+
               {displayMode !== "chords" && (
                 <section className="chord-overview">
                   <div className="section-heading">
-                    <div><span className="eyebrow">Chord shapes</span><h2>Your chord palette</h2></div>
-                    <span className="chord-count">{selectedSong.chords.length} chords</span>
+                    <div>
+                      <span className="eyebrow">
+                        {selectedSong.instrument === "bass"
+                          ? "Four-string note maps"
+                          : "Chord shapes"}
+                      </span>
+                      <h2>
+                        {selectedSong.instrument === "bass"
+                          ? "Your bass palette"
+                          : "Your chord palette"}
+                      </h2>
+                    </div>
+                    <span className="chord-count">
+                      {selectedSong.chords.length}{" "}
+                      {selectedSong.instrument === "bass" ? "bass cues" : "chords"}
+                    </span>
                   </div>
                   <div className="chord-grid">
                     {selectedSong.chords.map((originalChord) => {
                       const chord = transposeChord(originalChord, chordShapeSteps);
-                      return (
+                      return selectedSong.instrument === "bass" ? (
+                        <BassPatternCard
+                          chord={chord}
+                          originalChord={chordShapeSteps ? originalChord : undefined}
+                          skill={selectedSong.skill}
+                          key={originalChord}
+                        />
+                      ) : (
                         <ChordDiagram
                           chord={chord}
                           originalChord={chordShapeSteps ? originalChord : undefined}
@@ -1252,13 +1504,21 @@ export default function Home() {
               <section className="sheet">
                 <div className="sheet-toolbar">
                   <div>
-                    <span className="eyebrow">Chord sheet</span>
+                    <span className="eyebrow">
+                      {selectedSong.instrument === "bass"
+                        ? "Bass arrangement"
+                        : "Chord sheet"}
+                    </span>
                     <h2>
                       {editMode
                         ? "Edit lyrics & chords"
                         : displayMode === "chords"
-                          ? "Chord view"
-                          : "Lyrics & chords"}
+                          ? selectedSong.instrument === "bass"
+                            ? "Bass roadmap"
+                            : "Chord view"
+                          : selectedSong.instrument === "bass"
+                            ? "Lyrics & bass cues"
+                            : "Lyrics & chords"}
                     </h2>
                   </div>
                   <div className="sheet-toolbar-actions">
@@ -1283,7 +1543,10 @@ export default function Home() {
                           onClick={() => selectDisplayMode("chords")}
                           aria-pressed={displayMode === "chords"}
                         >
-                          <span>A · D · E</span> Chord view
+                          <span>A · D · E</span>{" "}
+                          {selectedSong.instrument === "bass"
+                            ? "Bass view"
+                            : "Chord view"}
                         </button>
                       </div>
                     )}
@@ -1424,18 +1687,47 @@ export default function Home() {
                               <h3>{section.label}</h3>
                               {section.lines.map((line, index) =>
                                 displayMode === "inline" ? (
-                                  <InlineLine line={line} chordSteps={chordShapeSteps} key={index} />
+                                  <InlineLine
+                                    line={line}
+                                    chordSteps={chordShapeSteps}
+                                    instrument={selectedSong.instrument}
+                                    skill={selectedSong.skill}
+                                    key={index}
+                                  />
                                 ) : (
-                                  <StackedLine line={line} chordSteps={chordShapeSteps} key={index} />
+                                  <StackedLine
+                                    line={line}
+                                    chordSteps={chordShapeSteps}
+                                    instrument={selectedSong.instrument}
+                                    skill={selectedSong.skill}
+                                    key={index}
+                                  />
                                 ),
                               )}
                             </div>
                           ))}
                         </div>
                         <div className="sheet-footer">
-                          <span>♩ Suggested strum</span>
-                          <strong>↓ &nbsp;↓↑&nbsp; ↑↓↑</strong>
-                          <small>Keep it relaxed at {selectedSong.bpm} BPM</small>
+                          {selectedSong.instrument === "bass" ? (
+                            <>
+                              <span>𝄢 Bass pulse</span>
+                              <strong>
+                                {selectedSong.bassGuide?.count ??
+                                  "1 — 2 — 3 — 4 —"}
+                              </strong>
+                              <small>
+                                Follow each chord marker at {selectedSong.bpm} BPM
+                              </small>
+                            </>
+                          ) : (
+                            <>
+                              <span>♩ Suggested strum</span>
+                              <strong>↓ &nbsp;↓↑&nbsp; ↑↓↑</strong>
+                              <small>
+                                Keep it relaxed at {selectedSong.bpm} BPM
+                              </small>
+                            </>
+                          )}
                         </div>
                       </>
                     )}

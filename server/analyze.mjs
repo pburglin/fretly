@@ -7,6 +7,7 @@ import {
   groupWordTimestampChunks,
   parseWhisperResult,
 } from "./transcription.mjs";
+import { buildBassGuide } from "./bass.mjs";
 
 const SAMPLE_RATE = 16_000;
 const CHORD_LEAD_SECONDS = 0.3;
@@ -987,7 +988,7 @@ export async function analyzeAudioFile(
   filePath,
   skill,
   captionChunks,
-  { includeDebug = false, sourceContext = "" } = {},
+  { includeDebug = false, sourceContext = "", instrument = "guitar" } = {},
 ) {
   const audio = await decodeAudio(filePath);
   const chordAudio = await decodeChordAudio(filePath, audio);
@@ -1042,13 +1043,15 @@ export async function analyzeAudioFile(
     ),
   ];
 
+  const chords =
+    displayedChords.length
+      ? displayedChords
+      : [...new Set(timeline.map((change) => change.chord))];
   const result = {
     bpm,
     key,
-    chords:
-      displayedChords.length
-        ? displayedChords
-        : [...new Set(timeline.map((change) => change.chord))],
+    instrument,
+    chords,
     sections,
     transcript: transcription.text,
     lyricsSource: captionChunks?.length
@@ -1056,6 +1059,9 @@ export async function analyzeAudioFile(
       : "Whisper Turbo with word timestamps",
     duration,
   };
+  if (instrument === "bass") {
+    result.bassGuide = buildBassGuide(chords, skill, bpm, key);
+  }
   if (includeDebug) {
     result.debug = {
       chordTimeline: timeline,

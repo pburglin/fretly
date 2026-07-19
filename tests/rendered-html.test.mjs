@@ -13,6 +13,8 @@ import {
   groupWordTimestampChunks,
   parseWhisperResult,
 } from "../server/transcription.mjs";
+import { buildBassGuide } from "../server/bass.mjs";
+import { BASS_SKILL_COPY, buildBassPattern } from "../app/bass.ts";
 import {
   AUTO_SCROLL_PIXELS_PER_SECOND,
   getAutoScrollTarget,
@@ -64,6 +66,9 @@ test("server-renders the complete Fretly intake experience", async () => {
   assert.match(html, /Beginner/);
   assert.match(html, /Intermediate/);
   assert.match(html, /Expert/);
+  assert.match(html, /Choose your instrument/);
+  assert.match(html, /Bass guitar/);
+  assert.match(html, /Root notes, fret positions/);
   assert.match(html, /Song archive/);
   assert.match(html, /Everything runs on this laptop/);
   assert.match(html, /AI-assisted results may need correction/);
@@ -87,6 +92,12 @@ test("ships mutually exclusive sources and a server-side local analysis pipeline
   assert.match(page, /type InputMode = "youtube" \| "file"/);
   assert.match(page, /inputMode === "youtube"/);
   assert.match(page, /form\.set\("mode", inputMode\)/);
+  assert.match(page, /useState<Instrument>\("guitar"\)/);
+  assert.match(page, /form\.set\("instrument", instrument\)/);
+  assert.match(page, /form\.set\("instrument", archivedSong\.instrument/);
+  assert.match(page, /BassPatternCard/);
+  assert.match(page, /Bass playing plan/);
+  assert.match(page, /selectedSong\.instrument === "guitar"/);
   assert.match(page, /fetch\(`\$\{LOCAL_API_URL\}\/api\/analyze`/);
   assert.doesNotMatch(page, /decodeAudioData|analysis\.worker/);
   assert.match(page, /window\.localStorage\.getItem\(STORAGE_KEY\)/);
@@ -163,6 +174,8 @@ test("ships mutually exclusive sources and a server-side local analysis pipeline
   assert.match(server, /prepareYouTubeSource/);
   assert.match(server, /prepareUploadedSource/);
   assert.match(server, /getYouTubeCaptions/);
+  assert.match(server, /VALID_INSTRUMENTS/);
+  assert.match(server, /instrument,/);
   assert.match(server, /parseJson3Captions/);
   assert.match(packageJson, /@huggingface\/transformers/);
   assert.match(packageJson, /scripts\/local-dev\.mjs/);
@@ -175,6 +188,59 @@ test("ships mutually exclusive sources and a server-side local analysis pipeline
     readFile(new URL("../.openai/hosting.json", import.meta.url), "utf8"),
     { code: "ENOENT" },
   );
+});
+
+test("bass analysis changes its playing instructions with skill level", () => {
+  const beginner = buildBassGuide(
+    ["A", "F#m", "E7", "D"],
+    "Beginner",
+    82,
+    "A major",
+  );
+  const intermediate = buildBassGuide(
+    ["A", "F#m", "E7", "D"],
+    "Intermediate",
+    82,
+    "A major",
+  );
+  const expert = buildBassGuide(
+    ["Am7"],
+    "Expert",
+    110,
+    "A minor",
+  );
+
+  assert.equal(beginner.title, "Root-note foundation");
+  assert.deepEqual(beginner.chordPlans[0].notes, ["A"]);
+  assert.equal(intermediate.title, "Root–fifth groove");
+  assert.deepEqual(intermediate.chordPlans[0].notes, ["A", "E", "A", "E"]);
+  assert.equal(expert.title, "Chord-tone bass line");
+  assert.deepEqual(expert.chordPlans[0].notes, ["A", "C", "E", "G", "A"]);
+  assert.match(beginner.instruction, /root note at every chord marker/i);
+  assert.match(expert.instruction, /root, third, fifth, and seventh/i);
+});
+
+test("bass note maps use practical four-string positions", () => {
+  const beginnerA = buildBassPattern("A", "Beginner");
+  assert.deepEqual(beginnerA.points, [
+    { note: "A", string: "A", fret: 0, role: "Root" },
+  ]);
+
+  const intermediateC = buildBassPattern("C", "Intermediate");
+  assert.deepEqual(
+    intermediateC.points.map(({ note, string, fret, role }) => ({
+      note,
+      string,
+      fret,
+      role,
+    })),
+    [
+      { note: "C", string: "A", fret: 3, role: "Root" },
+      { note: "G", string: "G", fret: 0, role: "Fifth" },
+      { note: "C", string: "G", fret: 5, role: "Octave" },
+    ],
+  );
+  assert.equal(BASS_SKILL_COPY.Expert, "Chord tones & approaches");
 });
 
 test("capo advisor chooses familiar shapes while preserving the sounding chords", () => {

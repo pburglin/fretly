@@ -250,6 +250,29 @@ button { color: inherit; }
 .field-error { margin: 7px 0 0; color: #ad3d2f; font-size: 11px; }
 fieldset { border: 0; padding: 0; margin: 21px 0 17px; }
 legend { margin-bottom: 10px; color: var(--muted); font-size: 10px; font-weight: 750; letter-spacing: .1em; text-transform: uppercase; }
+.instrument-fieldset { margin-bottom: 18px; }
+.instrument-picker { display: grid; grid-template-columns: 1fr 1fr; gap: 9px; }
+.instrument-picker label {
+  min-height: 70px;
+  display: grid;
+  grid-template-columns: 38px 1fr;
+  grid-template-rows: auto auto;
+  align-content: center;
+  column-gap: 10px;
+  padding: 12px 14px;
+  border: 1px solid var(--line);
+  border-radius: 9px;
+  background: #fbfaf6;
+  cursor: pointer;
+  transition: border .2s, background .2s, transform .2s;
+}
+.instrument-picker label:hover { transform: translateY(-1px); }
+.instrument-picker label.selected { border-color: var(--coral); background: #fff5ef; box-shadow: inset 0 0 0 1px rgba(217,93,67,.18); }
+.instrument-picker input { position: absolute; opacity: 0; }
+.instrument-icon { grid-row: span 2; width: 38px; height: 38px; display: grid; place-items: center; border: 1px solid var(--line); border-radius: 50%; background: white; color: var(--coral); font: 700 17px var(--font-serif), serif; }
+.instrument-icon.bass { color: var(--sage); font-size: 22px; }
+.instrument-picker strong { align-self: end; font-size: 12px; }
+.instrument-picker small { align-self: start; margin-top: 2px; color: var(--muted); font-size: 9px; }
 .skill-picker { display: grid; grid-template-columns: repeat(3, 1fr); gap: 9px; }
 .skill-picker label {
   min-height: 86px;
@@ -379,6 +402,9 @@ legend { margin-bottom: 10px; color: var(--muted); font-size: 10px; font-weight:
   box-shadow: 0 12px 30px rgba(47, 42, 31, .1);
   backdrop-filter: blur(16px);
 }
+.practice-controls.bass-controls {
+  grid-template-columns: minmax(285px, 1.2fr) minmax(250px, 1fr) minmax(150px, .62fr);
+}
 .practice-control {
   min-width: 0;
   display: flex;
@@ -481,6 +507,7 @@ legend { margin-bottom: 10px; color: var(--muted); font-size: 10px; font-weight:
 .section-heading, .sheet-toolbar { display: flex; align-items: end; justify-content: space-between; gap: 20px; }
 .chord-count { border: 1px solid var(--line); border-radius: 999px; padding: 6px 11px; font-size: 9px; color: var(--muted); text-transform: uppercase; letter-spacing: .08em; }
 .chord-grid { width: 100%; display: grid; grid-template-columns: repeat(auto-fill, minmax(min(124px, 100%), 1fr)); align-items: stretch; gap: 10px; margin-top: 17px; }
+.bass-song .chord-grid { grid-template-columns: repeat(auto-fill, minmax(min(220px, 100%), 1fr)); }
 .chord-card { display: block; height: 100%; background: var(--card); border: 1px solid var(--line); border-radius: 11px; padding: 14px 12px 11px; text-align: center; min-width: 0; }
 .chord-card > strong { display: block; font: 600 17px var(--font-serif), serif; margin-bottom: 8px; }
 .original-chord { display: block; min-height: 11px; margin: -5px 0 6px; color: var(--muted); font: 600 7px var(--font-sans), sans-serif; text-transform: uppercase; letter-spacing: .06em; }
@@ -571,6 +598,62 @@ legend { margin-bottom: 10px; color: var(--muted); font-size: 10px; font-weight:
 .chord-card.compact > strong { font-size: 14px; margin-bottom: 6px; }
 .chord-card.compact .original-chord { font-size: 6px; }
 .chord-card.compact .fretboard { transform: scale(.82); transform-origin: top center; margin-bottom: -16px; }
+.bass-reference .chord-tooltip { width: 286px; }
+.bass-card {
+  display: block;
+  height: 100%;
+  min-width: 0;
+  padding: 14px 12px 12px;
+  border: 1px solid var(--line);
+  border-radius: 11px;
+  background: var(--card);
+  text-align: center;
+}
+.bass-card > strong { display: block; margin-bottom: 3px; font: 600 17px var(--font-serif), serif; }
+.bass-note-sequence { display: block; min-height: 14px; margin-bottom: 9px; color: var(--coral-dark); font: 750 9px var(--font-mono), monospace; }
+.bass-neck { display: grid; gap: 2px; width: 100%; max-width: 230px; margin: 0 auto; }
+.bass-string-row { display: grid; grid-template-columns: 16px repeat(8, minmax(15px, 1fr)); align-items: center; min-height: 21px; }
+.bass-string-row > b { color: var(--muted); font: 700 8px var(--font-mono), monospace; text-align: left; }
+.bass-string-row > i {
+  position: relative;
+  height: 21px;
+  display: grid;
+  place-items: center;
+  border-left: 1px solid #aaa69a;
+  border-right: 1px solid rgba(170,166,154,.25);
+  color: transparent;
+  font: normal 700 7px var(--font-mono), monospace;
+}
+.bass-string-row > i::before { content: ""; position: absolute; left: 0; right: 0; top: 50%; border-top: 1px solid #79786f; }
+.bass-string-row > i:first-of-type { background: #f0ede5; border-left: 2px solid var(--ink); }
+.bass-string-row > i.played { z-index: 1; width: 18px; height: 18px; justify-self: center; border: 0; border-radius: 50%; background: var(--sage); color: white; }
+.bass-string-row > i.played::before { display: none; }
+.bass-string-row > i.played.root { background: var(--coral); }
+.bass-pattern-hint { display: block; margin-top: 8px; color: var(--muted); font-size: 8px; }
+.bass-card.compact { width: 284px; height: auto; padding: 10px 9px 9px; border: 0; background: #fffef9; }
+.bass-card.compact > strong { font-size: 14px; }
+.bass-card.compact .bass-note-sequence { margin-bottom: 6px; }
+.bass-card.compact .bass-string-row { min-height: 18px; }
+.bass-card.compact .bass-string-row > i { height: 18px; }
+.bass-card.compact .bass-string-row > i.played { width: 16px; height: 16px; }
+.bass-guide {
+  margin-top: 18px;
+  padding: 20px;
+  border: 1px solid #b7c8b4;
+  border-radius: 14px;
+  background: linear-gradient(135deg, #f0f6ed, #fbfaf5 72%);
+}
+.bass-guide-heading { display: flex; align-items: center; gap: 12px; }
+.bass-guide-mark { width: 42px; height: 42px; flex: 0 0 auto; display: grid; place-items: center; border-radius: 50%; background: var(--sage); color: white; font-size: 23px; }
+.bass-guide-heading h2 { margin: 3px 0 0; font: 600 21px var(--font-serif), serif; }
+.bass-tuning { margin-left: auto; display: grid; gap: 3px; text-align: right; }
+.bass-tuning small, .bass-guide-grid small { color: var(--muted); font-size: 7px; font-weight: 750; letter-spacing: .1em; }
+.bass-tuning strong { font: 750 12px var(--font-mono), monospace; color: var(--sage); }
+.bass-guide-grid { display: grid; grid-template-columns: 1.3fr .7fr 1fr; gap: 10px; margin-top: 16px; }
+.bass-guide-grid p { margin: 0; padding: 12px; border: 1px solid rgba(82,107,85,.17); border-radius: 9px; background: rgba(255,255,255,.7); }
+.bass-guide-grid p > small { display: block; margin-bottom: 6px; }
+.bass-guide-grid p > strong { display: block; color: var(--ink); font-size: 10px; font-weight: 600; line-height: 1.5; }
+.bass-guide-grid p > b { display: block; color: var(--coral-dark); font: 750 11px/1.5 var(--font-mono), monospace; }
 .stacked-line { min-width: max-content; margin: 0 0 11px; font-family: var(--font-mono), monospace; white-space: pre; overflow: visible; }
 .song-sheet.stacked { overflow-x: auto; overflow-y: visible; }
 .chord-row { position: relative; color: var(--coral); font-size: 12px; font-weight: 750; min-height: 20px; }
@@ -592,6 +675,10 @@ legend { margin-bottom: 10px; color: var(--muted); font-size: 10px; font-weight:
   .song-hero { grid-template-columns: 1fr; }
   .thumbnail-wrap { max-width: 570px; }
   .practice-controls { position: static; grid-template-columns: 1fr 1fr; }
+  .practice-controls.bass-controls { grid-template-columns: 1fr 1fr; }
+  .practice-controls.bass-controls .print-control { grid-column: 1 / -1; }
+  .bass-guide-grid { grid-template-columns: 1fr 1fr; }
+  .bass-guide-grid p:first-child { grid-column: 1 / -1; }
   .print-control { min-height: 58px; grid-column: auto; }
   .chord-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); }
 }
@@ -606,6 +693,7 @@ legend { margin-bottom: 10px; color: var(--muted); font-size: 10px; font-weight:
   .hero-copy h1 { font-size: 42px; }
   .analyze-card { padding: 20px 16px; border-radius: 13px; }
   .source-picker { grid-template-columns: 1fr; }
+  .instrument-picker { grid-template-columns: 1fr; }
   .skill-picker { grid-template-columns: 1fr; }
   .skill-picker label { min-height: 64px; }
   .workflow-strip { grid-template-columns: 1fr; gap: 16px; }
@@ -616,11 +704,18 @@ legend { margin-bottom: 10px; color: var(--muted); font-size: 10px; font-weight:
   .song-stats { gap: 13px; }
   .song-stats span { padding-right: 13px; }
   .practice-controls { grid-template-columns: 1fr; padding: 6px; }
+  .practice-controls.bass-controls { grid-template-columns: 1fr; }
+  .practice-controls.bass-controls .print-control { grid-column: auto; }
   .print-control { grid-column: auto; }
   .practice-control { min-height: 66px; }
   .stepper .reset-transpose { display: none; }
   .control-copy > small { max-width: 138px; }
   .capo-advice-note { align-items: flex-start; }
+  .bass-guide { padding: 16px; }
+  .bass-guide-heading { align-items: flex-start; flex-wrap: wrap; }
+  .bass-tuning { width: 100%; margin: 4px 0 0 54px; text-align: left; }
+  .bass-guide-grid { grid-template-columns: 1fr; }
+  .bass-guide-grid p:first-child { grid-column: auto; }
   .chord-overview { margin-top: 42px; }
   .chord-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .sheet { padding: 23px 18px 0; }
@@ -688,11 +783,15 @@ legend { margin-bottom: 10px; color: var(--muted); font-size: 10px; font-weight:
     gap: 2mm;
     margin-top: 4mm;
   }
+  .bass-song .chord-grid { grid-template-columns: repeat(3, 1fr); }
   .chord-card {
     break-inside: avoid;
     padding: 2mm;
     border-color: #bbb;
   }
+  .bass-card { break-inside: avoid; padding: 2mm; border-color: #bbb; }
+  .bass-guide { break-inside: avoid; margin-top: 5mm; padding: 4mm; }
+  .bass-guide-grid { gap: 2mm; }
   .chord-card > strong { font-size: 12pt; }
   .fretboard { transform: scale(.84); transform-origin: top center; margin-bottom: -4mm; }
   .sheet {
@@ -716,6 +815,7 @@ legend { margin-bottom: 10px; color: var(--muted); font-size: 10px; font-weight:
   .chord-view-selected .video-player,
   .chord-view-selected .chord-overview,
   .chord-view-selected .capo-advice-note,
+  .chord-view-selected .bass-guide,
   .chord-view-selected .sheet-toolbar {
     display: none !important;
   }
