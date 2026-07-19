@@ -4,6 +4,7 @@ import test from "node:test";
 import {
   buildSections,
   detectChordTimeline,
+  snapChordPositions,
 } from "../server/analyze.mjs";
 import {
   AUTO_SCROLL_PIXELS_PER_SECOND,
@@ -303,5 +304,20 @@ test("lyric alignment keeps the active chord and every change inside the line", 
     sections[0].lines[0].chords.every(
       ({ at }) => at >= 0 && at < sections[0].lines[0].lyric.length,
     ),
+  );
+});
+
+test("chord positions snap to words and later collisions replace stale chords", () => {
+  assert.deepEqual(
+    snapChordPositions("Almost heaven", [
+      { chord: "E", at: 0 },
+      { chord: "A", at: 2 },
+      { chord: "F#m", at: 9 },
+      { chord: "E", at: 12 },
+    ]),
+    [
+      { chord: "A", at: 0 },
+      { chord: "E", at: 7 },
+    ],
   );
 });

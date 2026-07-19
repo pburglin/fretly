@@ -305,12 +305,13 @@ function keyCompatibility(state, key, skill) {
 }
 
 export function detectChordTimeline(audio, duration, skill) {
-  const segmentSeconds = 0.75;
+  const segmentSeconds = 1.5;
+  const frameHopSeconds = 0.75;
   const states = buildChordStates(skill);
   const frames = [];
   const overallChroma = new Float64Array(12);
 
-  for (let time = 0; time < duration; time += segmentSeconds) {
+  for (let time = 0; time < duration; time += frameHopSeconds) {
     const { chroma, bassChroma } = segmentChroma(
       audio,
       time,
@@ -345,7 +346,7 @@ export function detectChordTimeline(audio, duration, skill) {
   // The previous penalty was larger than most real emission differences, so
   // the path often stayed on one chord through an entire verse. This still
   // rejects isolated noisy frames while allowing one- and two-beat changes.
-  const transitionPenalty = skill === "Beginner" ? 0.026 : 0.021;
+  const transitionPenalty = skill === "Beginner" ? 0.032 : 0.027;
   let previousScores = [...frames[0].emissions];
   const backPointers = [];
 
@@ -435,6 +436,35 @@ function cleanTranscript(text) {
     .trim();
 }
 
+export function snapChordPositions(lyric, changes) {
+  const wordStarts = [...lyric.matchAll(/\S+/g)]
+    .map((match) => match.index ?? 0)
+    .filter((at, index, starts) => index === 0 || at !== starts[index - 1]);
+  if (!wordStarts.length) return [];
+
+  const snapped = [];
+  for (const change of changes) {
+    const rawAt = Math.max(0, Math.min(change.at, lyric.length - 1));
+    const at = wordStarts.reduce((nearest, candidate) =>
+      Math.abs(candidate - rawAt) < Math.abs(nearest - rawAt)
+        ? candidate
+        : nearest,
+    );
+    const next = { chord: change.chord, at };
+    if (snapped.at(-1)?.at === at) {
+      // When two changes land on the same word, the later (incoming) chord is
+      // the one the player needs to see.
+      snapped[snapped.length - 1] = next;
+    } else {
+      snapped.push(next);
+    }
+  }
+  return snapped.filter(
+    (change, index, all) =>
+      index === 0 || change.chord !== all[index - 1].chord,
+  );
+}
+
 export function buildSections(text, chunks, chordTimeline) {
   const cleanedText = cleanTranscript(text);
   const cleanedChunks = chunks?.map((chunk) => ({
@@ -487,23 +517,26 @@ export function buildSections(text, chunks, chordTimeline) {
     ]) {
       if (relevant.at(-1)?.chord !== change.chord) relevant.push(change);
     }
-    const chords = relevant.map((change, changeIndex) => ({
-      chord: change.chord,
-      at:
-        changeIndex === 0
-          ? 0
-          : Math.round(
-              Math.max(
-                0,
-                Math.min(
-                  lyric.length - 1,
-                  ((change.time - CHORD_LEAD_SECONDS - start) /
-                    Math.max(0.1, end - start)) *
-                    lyric.length,
+    const chords = snapChordPositions(
+      lyric,
+      relevant.map((change, changeIndex) => ({
+        chord: change.chord,
+        at:
+          changeIndex === 0
+            ? 0
+            : Math.round(
+                Math.max(
+                  0,
+                  Math.min(
+                    lyric.length - 1,
+                    ((change.time - CHORD_LEAD_SECONDS - start) /
+                      Math.max(0.1, end - start)) *
+                      lyric.length,
+                  ),
                 ),
               ),
-            ),
-    }));
+      })),
+    );
     lines.push({ lyric, chords });
   }
 
