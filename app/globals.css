@@ -461,6 +461,20 @@ legend { margin-bottom: 10px; color: var(--muted); font-size: 10px; font-weight:
 .edit-save-bar button { min-width: 106px; height: 38px; border-radius: 8px; font-size: 10px; font-weight: 750; cursor: pointer; }
 .cancel-edit { border: 1px solid var(--line); background: var(--card); color: var(--muted); }
 .save-edits { border: 1px solid var(--sage); background: var(--sage); color: white; }
+.chord-view-selected .sheet { margin-top: 32px; }
+.chord-only-view { padding: 24px 0 30px; }
+.chord-view-print-header { display: none; }
+.chord-parts-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(250px, 100%), 1fr)); gap: 11px; }
+.chord-part-card { min-width: 0; padding: 15px 16px; border: 1px solid var(--line); border-radius: 11px; background: var(--paper); }
+.chord-part-heading { display: flex; align-items: center; gap: 9px; margin-bottom: 11px; padding-bottom: 9px; border-bottom: 1px solid var(--line); }
+.chord-part-heading > span { width: 25px; height: 25px; display: grid; place-items: center; border-radius: 50%; background: var(--sage-light); color: var(--sage); font: 750 8px var(--font-mono), monospace; }
+.chord-part-heading h3 { margin: 0; color: var(--ink); font: italic 600 15px var(--font-serif), serif; }
+.chord-sequence-list { display: grid; gap: 7px; }
+.chord-sequence { min-width: 0; margin: 0; color: var(--ink); font: 750 13px/1.45 var(--font-mono), monospace; }
+.chord-sequence-item { display: inline; white-space: nowrap; }
+.chord-sequence .chord-reference { color: var(--coral-dark); }
+.chord-comma { margin-right: .55ch; color: var(--muted); }
+.no-chord-changes { margin: 0; color: var(--muted); font-size: 10px; font-style: italic; }
 .song-sheet { max-width: 760px; padding: 36px 10px 45px; }
 .song-section { margin-bottom: 34px; }
 .song-section:last-child { margin: 0; }
@@ -552,6 +566,8 @@ legend { margin-bottom: 10px; color: var(--muted); font-size: 10px; font-weight:
   .edit-section-heading { align-items: stretch; flex-direction: column; }
   .edit-section-heading input { max-width: none; }
   .edit-section-actions { align-self: flex-end; }
+  .chord-only-view { padding-top: 20px; }
+  .chord-parts-grid { grid-template-columns: 1fr; }
   .song-sheet { padding-top: 28px; }
   .inline-line { font-size: 14px; }
   .sheet-footer { margin: 0 -18px; padding: 14px 18px; flex-wrap: wrap; gap: 10px 16px; }
@@ -627,6 +643,59 @@ legend { margin-bottom: 10px; color: var(--muted); font-size: 10px; font-weight:
   .inline-chord { color: #9e3525; }
   .stacked-line { min-width: 0; }
   .chord-reference { color: #9e3525; }
+  .chord-view-selected .song-hero,
+  .chord-view-selected .video-player,
+  .chord-view-selected .chord-overview,
+  .chord-view-selected .sheet-toolbar {
+    display: none !important;
+  }
+  .chord-view-selected .sheet {
+    margin: 0;
+    padding: 0;
+  }
+  .chord-view-selected .chord-only-view { padding: 0; }
+  .chord-view-selected .chord-view-print-header {
+    display: block;
+    margin-bottom: 7mm;
+    padding-bottom: 4mm;
+    border-bottom: 1px solid #999;
+  }
+  .chord-view-print-header > span {
+    color: #666;
+    font: 700 8pt var(--font-sans), sans-serif;
+    text-transform: uppercase;
+    letter-spacing: .1em;
+  }
+  .chord-view-print-header h1 {
+    margin: 1.5mm 0 1mm;
+    font: 600 23pt var(--font-serif), serif;
+  }
+  .chord-view-print-header p { margin: 0; font-size: 9pt; }
+  .chord-view-selected .chord-parts-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 3mm;
+  }
+  .chord-view-selected .chord-part-card {
+    break-inside: avoid;
+    padding: 3mm;
+    border-color: #aaa;
+  }
+  .chord-view-selected .chord-part-heading {
+    margin-bottom: 2mm;
+    padding-bottom: 2mm;
+  }
+  .chord-view-selected .chord-part-heading > span {
+    width: 6mm;
+    height: 6mm;
+    font-size: 6pt;
+  }
+  .chord-view-selected .chord-part-heading h3 { font-size: 12pt; }
+  .chord-view-selected .chord-sequence-list { gap: 1mm; }
+  .chord-view-selected .chord-sequence {
+    font-size: 9.5pt;
+    line-height: 1.35;
+  }
+  .chord-view-selected .chord-reference { color: #111; }
 }
 
 @media (prefers-reduced-motion: reduce) {

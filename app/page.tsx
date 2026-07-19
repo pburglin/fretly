@@ -1,6 +1,7 @@
 "use client";
 
 import { FormEvent, useEffect, useMemo, useRef, useState } from "react";
+import { buildChordRows } from "./chord-view";
 import { parseSection, serializeSection } from "./editor";
 import {
   getAutoScrollTarget,
@@ -10,7 +11,7 @@ import {
 } from "./music";
 
 type SkillLevel = "Beginner" | "Intermediate" | "Expert";
-type DisplayMode = "inline" | "stacked";
+type DisplayMode = "inline" | "stacked" | "chords";
 type InputMode = "youtube" | "file";
 
 type LyricLine = {
@@ -267,6 +268,68 @@ function StackedLine({ line, transposeSteps }: { line: LyricLine; transposeSteps
   );
 }
 
+function ChordOnlyView({
+  song,
+  transposeSteps,
+}: {
+  song: Song;
+  transposeSteps: number;
+}) {
+  return (
+    <div className="chord-only-view">
+      <header className="chord-view-print-header">
+        <span>Fretly chord view</span>
+        <h1>{song.title}</h1>
+        <p>
+          {song.artist} ·{" "}
+          {transposeKey(song.key, transposeSteps).replace(" major", "")} ·{" "}
+          {song.bpm} BPM
+        </p>
+      </header>
+      <div className="chord-parts-grid">
+        {song.sections.map((section, sectionIndex) => {
+          const rows = buildChordRows(section.lines);
+          return (
+            <article
+              className="chord-part-card"
+              key={`${section.label}-${sectionIndex}`}
+            >
+              <div className="chord-part-heading">
+                <span>{String(sectionIndex + 1).padStart(2, "0")}</span>
+                <h3>{section.label}</h3>
+              </div>
+              {rows.length ? (
+                <div className="chord-sequence-list">
+                  {rows.map((row, rowIndex) => (
+                    <p className="chord-sequence" key={rowIndex}>
+                      {row.map((originalChord, chordIndex) => (
+                        <span
+                          className="chord-sequence-item"
+                          key={`${originalChord}-${chordIndex}`}
+                        >
+                          <ChordReference
+                            chord={transposeChord(originalChord, transposeSteps)}
+                            originalChord={originalChord}
+                          />
+                          {chordIndex < row.length - 1 && (
+                            <span className="chord-comma">,</span>
+                          )}
+                        </span>
+                      ))}
+                    </p>
+                  ))}
+                </div>
+              ) : (
+                <p className="no-chord-changes">No chord changes marked</p>
+              )}
+            </article>
+          );
+        })}
+      </div>
+    </div>
+  );
+}
+
 export default function Home() {
   const [songs, setSongs] = useState<Song[]>([]);
   const [selectedId, setSelectedId] = useState<string | null>(null);
@@ -308,7 +371,11 @@ export default function Home() {
     const savedSpeed = Number(window.localStorage.getItem(SCROLL_SPEED_KEY));
     if (savedSpeed >= 1 && savedSpeed <= 5) setAutoScrollSpeed(savedSpeed);
     const savedDisplayMode = window.localStorage.getItem(DISPLAY_MODE_KEY);
-    if (savedDisplayMode === "inline" || savedDisplayMode === "stacked") {
+    if (
+      savedDisplayMode === "inline" ||
+      savedDisplayMode === "stacked" ||
+      savedDisplayMode === "chords"
+    ) {
       setDisplayMode(savedDisplayMode);
     }
   }, []);
@@ -478,6 +545,11 @@ export default function Home() {
     );
   };
 
+  const selectDisplayMode = (mode: DisplayMode) => {
+    setDisplayMode(mode);
+    if (mode === "chords") setAutoScrollOn(false);
+  };
+
   const beginEditing = () => {
     if (!selectedSong) return;
     setAutoScrollOn(false);
@@ -545,7 +617,13 @@ export default function Home() {
   };
 
   return (
-    <main className="app-shell">
+    <main
+      className={`app-shell ${
+        selectedSong && displayMode === "chords"
+          ? "chord-view-selected"
+          : ""
+      }`}
+    >
       <header className="topbar">
         <button className="brand" onClick={newAnalysis} aria-label="Fretly home">
           <span className="brand-mark"><i /><i /><i /></span>
@@ -894,49 +972,73 @@ export default function Home() {
 
                 <button className="print-control" onClick={() => window.print()}>
                   <span>▧</span>
-                  <strong>Print song</strong>
-                  <small>Details, shapes & sheet</small>
+                  <strong>
+                    {displayMode === "chords" ? "Print chord view" : "Print song"}
+                  </strong>
+                  <small>
+                    {displayMode === "chords"
+                      ? "Compact progressions only"
+                      : "Details, shapes & sheet"}
+                  </small>
                 </button>
               </section>
 
-              <section className="chord-overview">
-                <div className="section-heading">
-                  <div><span className="eyebrow">Chord shapes</span><h2>Your chord palette</h2></div>
-                  <span className="chord-count">{selectedSong.chords.length} chords</span>
-                </div>
-                <div className="chord-grid">
-                  {selectedSong.chords.map((originalChord) => {
-                    const chord = transposeChord(originalChord, transposeSteps);
-                    return (
-                      <ChordDiagram
-                        chord={chord}
-                        originalChord={transposeSteps ? originalChord : undefined}
-                        key={originalChord}
-                      />
-                    );
-                  })}
-                </div>
-              </section>
+              {displayMode !== "chords" && (
+                <section className="chord-overview">
+                  <div className="section-heading">
+                    <div><span className="eyebrow">Chord shapes</span><h2>Your chord palette</h2></div>
+                    <span className="chord-count">{selectedSong.chords.length} chords</span>
+                  </div>
+                  <div className="chord-grid">
+                    {selectedSong.chords.map((originalChord) => {
+                      const chord = transposeChord(originalChord, transposeSteps);
+                      return (
+                        <ChordDiagram
+                          chord={chord}
+                          originalChord={transposeSteps ? originalChord : undefined}
+                          key={originalChord}
+                        />
+                      );
+                    })}
+                  </div>
+                </section>
+              )}
 
               <section className="sheet">
                 <div className="sheet-toolbar">
-                  <div><span className="eyebrow">Chord sheet</span><h2>Lyrics & chords</h2></div>
+                  <div>
+                    <span className="eyebrow">Chord sheet</span>
+                    <h2>
+                      {editMode
+                        ? "Edit lyrics & chords"
+                        : displayMode === "chords"
+                          ? "Chord view"
+                          : "Lyrics & chords"}
+                    </h2>
+                  </div>
                   <div className="sheet-toolbar-actions">
                     {!editMode && (
                       <div className="view-toggle" aria-label="Chord display style">
                         <button
                           className={displayMode === "inline" ? "active" : ""}
-                          onClick={() => setDisplayMode("inline")}
+                          onClick={() => selectDisplayMode("inline")}
                           aria-pressed={displayMode === "inline"}
                         >
                           <span>[C] words</span> Inline
                         </button>
                         <button
                           className={displayMode === "stacked" ? "active" : ""}
-                          onClick={() => setDisplayMode("stacked")}
+                          onClick={() => selectDisplayMode("stacked")}
                           aria-pressed={displayMode === "stacked"}
                         >
                           <span>C&nbsp;&nbsp;&nbsp; G<br />words</span> Stacked
+                        </button>
+                        <button
+                          className={displayMode === "chords" ? "active" : ""}
+                          onClick={() => selectDisplayMode("chords")}
+                          aria-pressed={displayMode === "chords"}
+                        >
+                          <span>A · D · E</span> Chord view
                         </button>
                       </div>
                     )}
@@ -1059,28 +1161,37 @@ export default function Home() {
                   </div>
                 ) : (
                   <>
-                    <div className={`song-sheet ${displayMode}`}>
-                      {selectedSong.sections.map((section, sectionIndex) => (
-                        <div
-                          className="song-section"
-                          key={`${section.label}-${sectionIndex}`}
-                        >
-                          <h3>{section.label}</h3>
-                          {section.lines.map((line, index) =>
-                            displayMode === "inline" ? (
-                              <InlineLine line={line} transposeSteps={transposeSteps} key={index} />
-                            ) : (
-                              <StackedLine line={line} transposeSteps={transposeSteps} key={index} />
-                            ),
-                          )}
+                    {displayMode === "chords" ? (
+                      <ChordOnlyView
+                        song={selectedSong}
+                        transposeSteps={transposeSteps}
+                      />
+                    ) : (
+                      <>
+                        <div className={`song-sheet ${displayMode}`}>
+                          {selectedSong.sections.map((section, sectionIndex) => (
+                            <div
+                              className="song-section"
+                              key={`${section.label}-${sectionIndex}`}
+                            >
+                              <h3>{section.label}</h3>
+                              {section.lines.map((line, index) =>
+                                displayMode === "inline" ? (
+                                  <InlineLine line={line} transposeSteps={transposeSteps} key={index} />
+                                ) : (
+                                  <StackedLine line={line} transposeSteps={transposeSteps} key={index} />
+                                ),
+                              )}
+                            </div>
+                          ))}
                         </div>
-                      ))}
-                    </div>
-                    <div className="sheet-footer">
-                      <span>♩ Suggested strum</span>
-                      <strong>↓ &nbsp;↓↑&nbsp; ↑↓↑</strong>
-                      <small>Keep it relaxed at {selectedSong.bpm} BPM</small>
-                    </div>
+                        <div className="sheet-footer">
+                          <span>♩ Suggested strum</span>
+                          <strong>↓ &nbsp;↓↑&nbsp; ↑↓↑</strong>
+                          <small>Keep it relaxed at {selectedSong.bpm} BPM</small>
+                        </div>
+                      </>
+                    )}
                   </>
                 )}
               </section>

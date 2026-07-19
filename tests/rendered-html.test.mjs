@@ -18,6 +18,7 @@ import {
   serializeLyricLine,
   serializeSection,
 } from "../app/editor.ts";
+import { buildChordRows } from "../app/chord-view.ts";
 
 async function render() {
   const workerUrl = new URL("../dist/server/index.js", import.meta.url);
@@ -79,7 +80,7 @@ test("ships mutually exclusive sources and a server-side local analysis pipeline
   assert.match(page, /window\.localStorage\.getItem\(STORAGE_KEY\)/);
   assert.match(page, /window\.localStorage\.setItem\(STORAGE_KEY/);
   assert.match(page, /DISPLAY_MODE_KEY/);
-  assert.match(page, /savedDisplayMode === "inline" \|\| savedDisplayMode === "stacked"/);
+  assert.match(page, /savedDisplayMode === "chords"/);
   assert.match(page, /window\.localStorage\.setItem\(DISPLAY_MODE_KEY, displayMode\)/);
   assert.match(page, /youtube\.com\/embed/);
   assert.match(page, /i\.ytimg\.com\/vi/);
@@ -100,8 +101,13 @@ test("ships mutually exclusive sources and a server-side local analysis pipeline
   assert.match(page, /lines: parseSection\(section\.text\)/);
   assert.match(page, /Save changes/);
   assert.match(page, /setSongs\(\(current\) =>/);
+  assert.match(page, /className="chord-only-view"/);
+  assert.match(page, /Print chord view/);
+  assert.match(page, /buildChordRows\(section\.lines\)/);
   assert.match(styles, /@media print/);
   assert.match(styles, /\.sheet-editor/);
+  assert.match(styles, /\.chord-view-selected \.song-hero/);
+  assert.match(styles, /\.chord-parts-grid/);
   assert.match(styles, /\.chord-reference:hover \.chord-tooltip/);
   assert.match(styles, /\.fretboard \{ display: block/);
   assert.match(styles, /\.chord-tooltip \{[\s\S]*background: #fffef9/);
@@ -133,6 +139,36 @@ test("ships mutually exclusive sources and a server-side local analysis pipeline
   await assert.rejects(
     readFile(new URL("../.openai/hosting.json", import.meta.url), "utf8"),
     { code: "ENOENT" },
+  );
+});
+
+test("chord view produces compact progression rows without adjacent duplicates", () => {
+  assert.deepEqual(
+    buildChordRows([
+      {
+        chords: [
+          { chord: "A", at: 0 },
+          { chord: "A", at: 4 },
+          { chord: "F#m", at: 8 },
+          { chord: "E", at: 12 },
+          { chord: "D", at: 16 },
+          { chord: "A", at: 20 },
+        ],
+      },
+      { chords: [] },
+      {
+        chords: [
+          { chord: "A", at: 0 },
+          { chord: "E", at: 8 },
+          { chord: "D", at: 16 },
+          { chord: "A", at: 24 },
+        ],
+      },
+    ]),
+    [
+      ["A", "F#m", "E", "D", "A"],
+      ["A", "E", "D", "A"],
+    ],
   );
 });
 
