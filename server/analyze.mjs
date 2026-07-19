@@ -511,7 +511,7 @@ export function stabilizeChordTimeline(timeline, duration, skill, key = "") {
 
 function normalizedWords(text, chunks) {
   if (chunks?.length) {
-    return chunks.flatMap((chunk) => {
+    return chunks.flatMap((chunk, chunkIndex) => {
       const rawText = String(chunk.text ?? "");
       const cleanedText = cleanTranscript(rawText);
       const words = cleanedText.split(/\s+/).filter(Boolean);
@@ -536,6 +536,7 @@ function normalizedWords(text, chunks) {
           : end;
       return words.map((word, index) => ({
         text: word,
+        group: chunk.group ?? chunkIndex,
         start:
           effectiveStart +
           ((effectiveEnd - effectiveStart) * index) / Math.max(1, words.length),
@@ -552,9 +553,58 @@ function normalizedWords(text, chunks) {
     .filter(Boolean)
     .map((word, index, words) => ({
       text: word,
+      group: Math.floor(index / 8),
       start: index * (180 / Math.max(1, words.length)),
       end: (index + 1) * (180 / Math.max(1, words.length)),
     }));
+}
+
+function groupTimedWords(words) {
+  const groups = [];
+  let current = [];
+  for (const word of words) {
+    const cueChanged =
+      current.length > 0 && word.group !== current[0].group;
+    if (cueChanged || current.length >= 14) {
+      groups.push(current);
+      current = [];
+    }
+    current.push(word);
+  }
+  if (current.length) groups.push(current);
+  return groups;
+}
+
+function formatTimedWords(words) {
+  let lyric = "";
+  const characterStarts = [];
+  for (const word of words) {
+    if (lyric && !/^[,.!?;:]/.test(word.text)) lyric += " ";
+    characterStarts.push(lyric.length);
+    lyric += word.text;
+  }
+  return { lyric, characterStarts };
+}
+
+function nearestTimedWordIndex(words, targetTime) {
+  let nearest = 0;
+  for (let index = 1; index < words.length; index += 1) {
+    const candidateDistance = Math.abs(words[index].start - targetTime);
+    const nearestDistance = Math.abs(words[nearest].start - targetTime);
+    if (candidateDistance < nearestDistance) {
+      nearest = index;
+    } else if (
+      words[index].group !== words[index - 1].group &&
+      targetTime < words[index].start &&
+      candidateDistance <= nearestDistance + 0.05
+    ) {
+      // Caption events normally begin at a sung phrase. When a quantized chord
+      // boundary is effectively equidistant between phrases, favor the first
+      // word of the incoming phrase—the placement used by chord sheets.
+      nearest = index;
+    }
+  }
+  return nearest;
 }
 
 const NON_VOCAL_CUE =
@@ -633,61 +683,57 @@ export function buildSections(text, chunks, chordTimeline) {
     ];
   }
 
+  const firstWordStart = words[0].start;
+  const lastWordEnd = words.at(-1).end;
+  const activeAtStart =
+    chordTimeline
+      .filter(
+        (change) => change.time <= firstWordStart + CHORD_LEAD_SECONDS,
+      )
+      .at(-1) ?? chordTimeline[0];
+  const timedChanges = chordTimeline.filter(
+    (change) =>
+      change.time > firstWordStart + CHORD_LEAD_SECONDS + 0.05 &&
+      change.time <= lastWordEnd + CHORD_LEAD_SECONDS,
+  );
+  const chordAnchors = new Map();
+  let previousChord = "";
+  for (const [changeIndex, change] of [
+    ...(activeAtStart
+      ? [{ chord: activeAtStart.chord, time: firstWordStart }]
+      : []),
+    ...timedChanges,
+  ].entries()) {
+    if (change.chord === previousChord) continue;
+    const wordIndex =
+      changeIndex === 0
+        ? 0
+        : nearestTimedWordIndex(
+            words,
+            change.time - CHORD_LEAD_SECONDS,
+          );
+    // A chord can begin just before a caption boundary. Anchoring against the
+    // complete timed transcript assigns it to the new phrase once, instead of
+    // allowing overlapping line tolerances to print it on the preceding line.
+    chordAnchors.set(wordIndex, change.chord);
+    previousChord = change.chord;
+  }
+
   const lines = [];
-  let lastPrintedChord = "";
-  for (let index = 0; index < words.length; index += 8) {
-    const group = words.slice(index, index + 8);
-    const lyric = group
-      .map((word) => word.text)
-      .join(" ")
-      .replace(/\s+([,.!?])/g, "$1");
-    const start = group[0].start;
-    const end = group.at(-1).end;
-    // Accompaniment changes usually land just before the sung word. Looking
-    // slightly ahead prevents the previous bar's chord from being printed on
-    // the first word of the new lyric line.
-    const activeAtStart =
-      chordTimeline
-        .filter((change) => change.time <= start + CHORD_LEAD_SECONDS)
-        .at(-1) ??
-      chordTimeline[0];
-    const changes = chordTimeline.filter(
-      (change) =>
-        change.time > start + CHORD_LEAD_SECONDS + 0.05 &&
-        change.time <= end + CHORD_LEAD_SECONDS,
-    );
-    const relevant = [];
-    for (const change of [
-      ...(activeAtStart && activeAtStart.chord !== lastPrintedChord
-        ? [{ chord: activeAtStart.chord, time: start }]
-        : []),
-      ...changes,
-    ]) {
-      if (relevant.at(-1)?.chord !== change.chord) relevant.push(change);
-    }
+  let globalWordIndex = 0;
+  for (const group of groupTimedWords(words)) {
+    const { lyric, characterStarts } = formatTimedWords(group);
     const chords = snapChordPositions(
       lyric,
-      relevant.map((change, changeIndex) => ({
-        chord: change.chord,
-        at:
-          changeIndex === 0
-            ? 0
-            : Math.round(
-                Math.max(
-                  0,
-                  Math.min(
-                    lyric.length - 1,
-                    ((change.time - CHORD_LEAD_SECONDS - start) /
-                      Math.max(0.1, end - start)) *
-                      lyric.length,
-                  ),
-                ),
-              ),
-      })),
+      group.flatMap((_, localWordIndex) => {
+        const chord = chordAnchors.get(globalWordIndex + localWordIndex);
+        return chord
+          ? [{ chord, at: characterStarts[localWordIndex] }]
+          : [];
+      }),
     );
-    if (relevant.length) lastPrintedChord = relevant.at(-1).chord;
-    else if (activeAtStart) lastPrintedChord = activeAtStart.chord;
     lines.push({ lyric, chords });
+    globalWordIndex += group.length;
   }
 
   const sections = [];

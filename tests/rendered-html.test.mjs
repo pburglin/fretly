@@ -8,6 +8,7 @@ import {
   snapChordPositions,
   stabilizeChordTimeline,
 } from "../server/analyze.mjs";
+import { parseJson3Captions } from "../server/captions.mjs";
 import {
   AUTO_SCROLL_PIXELS_PER_SECOND,
   getAutoScrollTarget,
@@ -150,6 +151,7 @@ test("ships mutually exclusive sources and a server-side local analysis pipeline
   assert.match(server, /prepareYouTubeSource/);
   assert.match(server, /prepareUploadedSource/);
   assert.match(server, /getYouTubeCaptions/);
+  assert.match(server, /parseJson3Captions/);
   assert.match(packageJson, /@huggingface\/transformers/);
   assert.match(packageJson, /scripts\/local-dev\.mjs/);
   assert.match(packageJson, /server\/index\.mjs/);
@@ -396,6 +398,93 @@ test("lyric rows print a sustained chord once instead of repeating it", () => {
     ),
     [["Bm"], []],
   );
+});
+
+test("YouTube segment timestamps keep Shivers chords anchored to reference phrases", () => {
+  const reference = [
+    ["Bm", "I took an arrow to the heart"],
+    ["G", "I never kissed a mouth that tastes like yours"],
+    ["D", "Strawberries and something more"],
+    ["A", "Oh yeah I want it all"],
+    ["Bm", "Lipstick on my guitar"],
+    ["G", "Fill up the engine we can drive real far"],
+    ["D", "Go dancing underneath the stars"],
+    ["A", "Oh yeah I want it all"],
+    ["Bm", "I wanna be that guy"],
+    ["G", "I wanna drink that smile"],
+    ["D", "Like my soul's on fire"],
+    ["A", "I wanna stay up all day and all night"],
+    ["Bm", "Ooh I love it when you do it like that"],
+    ["G", "And when you're close up give me the shivers"],
+    ["D", "Oh baby you wanna dance til the sunlight cracks"],
+    ["A", "When the party is over bring it right back"],
+  ];
+  const phraseSeconds = 3.6;
+  const songStart = 10;
+  const captions = {
+    events: reference.map(([, lyric], eventIndex) => {
+      const words = lyric.split(" ");
+      return {
+        tStartMs: (songStart + eventIndex * phraseSeconds) * 1000,
+        dDurationMs: phraseSeconds * 1000,
+        segs: words.map((word, wordIndex) => ({
+          utf8: `${wordIndex ? " " : ""}${word}`,
+          tOffsetMs: (wordIndex * phraseSeconds * 1000) / words.length,
+        })),
+      };
+    }),
+  };
+  const chunks = parseJson3Captions(captions);
+  const sections = buildSections(
+    reference.map(([, lyric]) => lyric).join(" "),
+    chunks,
+    reference.map(([chord], index) => ({
+      chord,
+      time: songStart + index * phraseSeconds + 0.12,
+    })),
+  );
+  const lines = sections.flatMap((section) => section.lines);
+
+  assert.deepEqual(
+    lines.map((line) => line.lyric),
+    reference.map(([, lyric]) => lyric),
+  );
+  assert.deepEqual(
+    lines.map((line) => line.chords),
+    reference.map(([chord]) => [{ chord, at: 0 }]),
+  );
+});
+
+test("a mid-phrase chord change snaps to its timed word instead of drifting", () => {
+  const lyric = "I don't want it to stop you know you make me shiver";
+  const words = lyric.split(" ");
+  const wordSeconds = 0.48;
+  const start = 100;
+  const chunks = parseJson3Captions({
+    events: [
+      {
+        tStartMs: start * 1000,
+        dDurationMs: words.length * wordSeconds * 1000,
+        segs: words.map((word, index) => ({
+          utf8: `${index ? " " : ""}${word}`,
+          tOffsetMs: index * wordSeconds * 1000,
+        })),
+      },
+    ],
+  });
+  const youIndex = words.indexOf("you");
+  const [line] = buildSections(lyric, chunks, [
+    { chord: "D", time: start + 0.1 },
+    {
+      chord: "A",
+      time: start + youIndex * wordSeconds + 0.3,
+    },
+  ]).flatMap((section) => section.lines);
+
+  assert.deepEqual(line.chords, [
+    { chord: "D", at: 0 },
+    { chord: "A", at: lyric.indexOf("you") },
+  ]);
 });
 
 test("lyric alignment keeps the active chord and every change inside the line", () => {

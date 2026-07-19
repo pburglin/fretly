@@ -5,6 +5,10 @@ import { tmpdir } from "node:os";
 import { basename, extname, join } from "node:path";
 import { Readable } from "node:stream";
 import { analyzeAudioFile } from "./analyze.mjs";
+import {
+  parseJson3Captions,
+  parseVttCaptions,
+} from "./captions.mjs";
 
 const PORT = Number(process.env.FRETLY_API_PORT || 8788);
 const MAX_UPLOAD_BYTES = 300 * 1024 * 1024;
@@ -61,43 +65,6 @@ function safeExtension(fileName) {
   return /^\.[a-z0-9]{1,8}$/.test(extension) ? extension : ".media";
 }
 
-function decodeCaptionText(value) {
-  return value
-    .replace(/<[^>]+>/g, "")
-    .replace(/&amp;/g, "&")
-    .replace(/&quot;/g, '"')
-    .replace(/&#39;|&apos;/g, "'")
-    .replace(/&lt;/g, "<")
-    .replace(/&gt;/g, ">")
-    .replace(/\s+/g, " ")
-    .trim();
-}
-
-function parseVttTime(value) {
-  const parts = value.trim().split(":").map(Number);
-  if (parts.length === 3) return parts[0] * 3600 + parts[1] * 60 + parts[2];
-  if (parts.length === 2) return parts[0] * 60 + parts[1];
-  return Number(value) || 0;
-}
-
-function parseVttCaptions(text) {
-  const lines = text.replace(/\r/g, "").split("\n");
-  const chunks = [];
-  for (let index = 0; index < lines.length; index += 1) {
-    if (!lines[index].includes("-->")) continue;
-    const [startText, endText] = lines[index].split("-->");
-    const start = parseVttTime(startText);
-    const end = parseVttTime(endText.trim().split(/\s+/)[0]);
-    const cueLines = [];
-    for (index += 1; index < lines.length && lines[index].trim(); index += 1) {
-      cueLines.push(lines[index]);
-    }
-    const cue = decodeCaptionText(cueLines.join(" "));
-    if (cue) chunks.push({ text: cue, timestamp: [start, end] });
-  }
-  return chunks;
-}
-
 async function getYouTubeCaptions(metadata) {
   const manual = metadata.subtitles ?? {};
   const automatic = metadata.automatic_captions ?? {};
@@ -119,18 +86,7 @@ async function getYouTubeCaptions(metadata) {
     const response = await fetch(track.url, { signal: AbortSignal.timeout(12_000) });
     if (!response.ok) return [];
     if (track.ext === "json3") {
-      const captions = await response.json();
-      return (captions.events ?? [])
-        .filter((event) => event.segs?.length)
-        .map((event) => {
-          const text = decodeCaptionText(
-            event.segs.map((segment) => segment.utf8 ?? "").join(""),
-          );
-          const start = Number(event.tStartMs ?? 0) / 1000;
-          const end = start + Number(event.dDurationMs ?? 0) / 1000;
-          return { text, timestamp: [start, end] };
-        })
-        .filter((chunk) => chunk.text);
+      return parseJson3Captions(await response.json());
     }
     return parseVttCaptions(await response.text());
   } catch {
