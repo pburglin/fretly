@@ -35,9 +35,9 @@ storage.
 
 ![Country Roads guitar arrangement with chord diagrams and synchronized lyrics](docs/screenshots/guitar-country-roads.jpg)
 
-### Bass arrangement — Shivers
+### Bass arrangement — Treasure
 
-![Shivers bass arrangement with playing plan and four-string note maps](docs/screenshots/bass-shivers.jpg)
+![Treasure bass arrangement with playing plan and four-string note maps](docs/screenshots/bass-treasure.jpg)
 
 ## Architecture
 
