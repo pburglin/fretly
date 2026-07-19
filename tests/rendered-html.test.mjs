@@ -3,8 +3,10 @@ import { readFile } from "node:fs/promises";
 import test from "node:test";
 import {
   buildSections,
+  cleanTranscript,
   detectChordTimeline,
   snapChordPositions,
+  stabilizeChordTimeline,
 } from "../server/analyze.mjs";
 import {
   AUTO_SCROLL_PIXELS_PER_SECOND,
@@ -129,11 +131,15 @@ test("ships mutually exclusive sources and a server-side local analysis pipeline
   assert.match(analyzer, /num_beams: 3/);
   assert.match(analyzer, /estimateTempo/);
   assert.match(analyzer, /detectChordTimeline/);
+  assert.match(analyzer, /pan=mono\|c0=FL-FR/);
+  assert.match(analyzer, /stabilizeChordTimeline/);
+  assert.match(analyzer, /NON_VOCAL_CUE/);
   assert.match(analyzer, /skill === "Beginner"/);
   assert.match(analyzer, /Intermediate: \[/);
   assert.match(analyzer, /suffix: "7"/);
   assert.match(analyzer, /"ffmpeg"/);
   assert.match(server, /"yt-dlp"/);
+  assert.match(server, /bestaudio\[ext=m4a\]\/bestaudio/);
   assert.match(server, /prepareYouTubeSource/);
   assert.match(server, /prepareUploadedSource/);
   assert.match(server, /getYouTubeCaptions/);
@@ -311,6 +317,78 @@ test("chord detection follows a complete beginner progression instead of collaps
     "Beginner",
   ).timeline.map(({ chord }) => chord);
   assert.deepEqual(detected, progression.map(([chord]) => chord));
+});
+
+test("beginner smoothing removes brief false chords from a stable pop progression", () => {
+  const stable = stabilizeChordTimeline(
+    [
+      { chord: "Bm", time: 0 },
+      { chord: "Em", time: 3 },
+      { chord: "G", time: 3.75 },
+      { chord: "D", time: 7.5 },
+      { chord: "Am", time: 11.25 },
+      { chord: "A", time: 12 },
+      { chord: "Bm", time: 15.75 },
+    ],
+    19.5,
+    "Beginner",
+  );
+  assert.deepEqual(
+    stable.map(({ chord }) => chord),
+    ["Bm", "G", "D", "A", "Bm"],
+  );
+  assert.deepEqual(
+    stabilizeChordTimeline(
+      [
+        { chord: "Bm", time: 0 },
+        { chord: "Em", time: 3 },
+        { chord: "G", time: 4.5 },
+        { chord: "D", time: 8.25 },
+      ],
+      12,
+      "Beginner",
+      "B minor",
+    ).map(({ chord }) => chord),
+    ["Bm", "G", "D"],
+  );
+});
+
+test("transcript cleanup removes non-vocal cues and musical symbols", () => {
+  assert.equal(
+    cleanTranscript(
+      "[Verse 1] (Glass Shattering) ♪♪ [Music] I took an arrow 🎵 to the heart [Applause]",
+    ),
+    "I took an arrow to the heart",
+  );
+  assert.equal(cleanTranscript("(Oh) I want it all"), "(Oh) I want it all");
+});
+
+test("lyric rows print a sustained chord once instead of repeating it", () => {
+  const sections = buildSections(
+    "(Glass Shattering) ♪ one two three four five six seven eight nine ten eleven twelve thirteen fourteen fifteen sixteen",
+    [
+      {
+        text: "(Glass Shattering) ♪ one two three four five six seven eight nine ten eleven twelve thirteen fourteen fifteen sixteen",
+        timestamp: [0, 16],
+      },
+    ],
+    [{ chord: "Bm", time: 0 }],
+  );
+  assert.equal(
+    sections
+      .flatMap((section) => section.lines)
+      .map((line) => line.lyric)
+      .join(" "),
+    "one two three four five six seven eight nine ten eleven twelve thirteen fourteen fifteen sixteen",
+  );
+  assert.deepEqual(
+    sections.flatMap((section) =>
+      section.lines.map((line) =>
+        line.chords.map(({ chord }) => chord),
+      ),
+    ),
+    [["Bm"], []],
+  );
 });
 
 test("lyric alignment keeps the active chord and every change inside the line", () => {

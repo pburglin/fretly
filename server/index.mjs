@@ -162,6 +162,8 @@ async function prepareYouTubeSource(url, workingDirectory) {
     await runForText("yt-dlp", [
       "--no-playlist",
       "--no-warnings",
+      "--format",
+      "bestaudio[ext=m4a]/bestaudio",
       "--extract-audio",
       "--audio-format",
       "wav",

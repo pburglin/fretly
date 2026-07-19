@@ -63,6 +63,10 @@ const KEY_CHORD_FAMILIES = {
     10: ["major"],
   },
 };
+const BEGINNER_POP_DEGREES = {
+  major: new Set([0, 5, 7, 9]),
+  minor: new Set([0, 3, 8, 10]),
+};
 
 let transcriberPromise;
 const hannWindows = new Map();
@@ -91,14 +95,17 @@ function runForBuffer(command, args) {
   });
 }
 
-async function decodeAudio(filePath) {
-  const pcm = await runForBuffer("ffmpeg", [
+async function decodeAudio(filePath, audioFilter = "") {
+  const args = [
     "-hide_banner",
     "-loglevel",
     "error",
     "-i",
     filePath,
     "-vn",
+  ];
+  if (audioFilter) args.push("-af", audioFilter);
+  args.push(
     "-ac",
     "1",
     "-ar",
@@ -106,13 +113,46 @@ async function decodeAudio(filePath) {
     "-f",
     "f32le",
     "pipe:1",
-  ]);
+  );
+  const pcm = await runForBuffer("ffmpeg", args);
   const samples = new Float32Array(
     pcm.buffer,
     pcm.byteOffset,
     Math.floor(pcm.byteLength / Float32Array.BYTES_PER_ELEMENT),
   );
   return new Float32Array(samples);
+}
+
+function sampledRms(audio) {
+  let energy = 0;
+  let samples = 0;
+  for (let index = 0; index < audio.length; index += 8) {
+    energy += audio[index] ** 2;
+    samples += 1;
+  }
+  return Math.sqrt(energy / Math.max(1, samples));
+}
+
+async function decodeChordAudio(filePath, monoAudio) {
+  try {
+    // Lead vocals are normally mixed in the stereo center. Subtracting the
+    // right channel from the left gives the harmonic detector a much cleaner
+    // accompaniment signal while the untouched mono mix remains available to
+    // speech recognition. Mono and nearly mono sources safely fall back.
+    const accompaniment = await decodeAudio(filePath, "pan=mono|c0=FL-FR");
+    const accompanimentRms = sampledRms(accompaniment);
+    const monoRms = sampledRms(monoAudio);
+    if (
+      accompaniment.length === monoAudio.length &&
+      accompanimentRms >= monoRms * 0.035
+    ) {
+      return accompaniment;
+    }
+  } catch {
+    // Some local files expose only one audio channel, so stereo subtraction is
+    // unavailable. The original mono signal remains the best local option.
+  }
+  return monoAudio;
 }
 
 function getTranscriber() {
@@ -299,6 +339,12 @@ function keyCompatibility(state, key, skill) {
   const strength =
     skill === "Beginner" ? 1 : skill === "Intermediate" ? 0.72 : 0.42;
   if (!expected) return -0.012 * strength;
+  if (
+    skill === "Beginner" &&
+    expected.includes(chordFamily(state))
+  ) {
+    return BEGINNER_POP_DEGREES[mode]?.has(degree) ? 0.04 : -0.018;
+  }
   return expected.includes(chordFamily(state))
     ? 0.018 * strength
     : -0.045 * strength;
@@ -387,19 +433,116 @@ export function detectChordTimeline(audio, duration, skill) {
     }
   }
 
-  return { timeline, key };
+  return {
+    timeline: stabilizeChordTimeline(timeline, duration, skill, key),
+    key,
+  };
+}
+
+export function stabilizeChordTimeline(timeline, duration, skill, key = "") {
+  const minimumHold =
+    skill === "Beginner" ? 1.5 : skill === "Intermediate" ? 0.7 : 0.45;
+  const [keyName, keyMode] = key.split(" ");
+  const keyRoot = PITCHES.indexOf(keyName);
+  const beginnerTimeline =
+    skill === "Beginner" && keyMode === "minor" && keyRoot >= 0
+      ? timeline.map((change, index) => {
+          const nextTime = timeline[index + 1]?.time ?? duration;
+          const rootName = change.chord.match(/^[A-G]#?/)?.[0];
+          const root = PITCHES.indexOf(rootName);
+          const isMinor =
+            change.chord.endsWith("m") && !change.chord.endsWith("dim");
+          // A brief vocal note can make the minor iv look stronger than the
+          // sustained tonic underneath it. Consolidating only short iv runs
+          // prevents that common false switch without hiding a real phrase.
+          if (
+            isMinor &&
+            root >= 0 &&
+            (root - keyRoot + 12) % 12 === 5 &&
+            nextTime - change.time <= 1.5
+          ) {
+            return { ...change, chord: `${keyName}m` };
+          }
+          return change;
+        })
+      : timeline;
+  const stable = beginnerTimeline
+    .filter((change) => change?.chord && Number.isFinite(change.time))
+    .map((change) => ({
+      chord: change.chord,
+      time: Math.max(0, Math.min(duration, change.time)),
+    }))
+    .sort((left, right) => left.time - right.time)
+    .filter(
+      (change, index, all) =>
+        index === 0 || change.chord !== all[index - 1].chord,
+    );
+
+  let changed = true;
+  while (changed && stable.length > 1) {
+    changed = false;
+    for (let index = 0; index < stable.length; index += 1) {
+      const start = stable[index].time;
+      const end = stable[index + 1]?.time ?? duration;
+      if (end - start >= minimumHold) continue;
+
+      const previous = stable[index - 1];
+      const next = stable[index + 1];
+      if (!previous && next) next.time = start;
+      else if (previous && next && previous.chord !== next.chord) {
+        const previousStart = stable[index - 1].time;
+        const nextEnd = stable[index + 2]?.time ?? duration;
+        if (nextEnd - next.time > start - previousStart) next.time = start;
+      }
+      stable.splice(index, 1);
+      if (
+        index > 0 &&
+        stable[index] &&
+        stable[index - 1].chord === stable[index].chord
+      ) {
+        stable.splice(index, 1);
+      }
+      changed = true;
+      break;
+    }
+  }
+  return stable;
 }
 
 function normalizedWords(text, chunks) {
   if (chunks?.length) {
     return chunks.flatMap((chunk) => {
-      const words = chunk.text.trim().split(/\s+/).filter(Boolean);
+      const rawText = String(chunk.text ?? "");
+      const cleanedText = cleanTranscript(rawText);
+      const words = cleanedText.split(/\s+/).filter(Boolean);
+      if (!words.length) return [];
       const start = chunk.timestamp?.[0] ?? 0;
       const end = chunk.timestamp?.[1] ?? start + Math.max(1, words.length * 0.4);
+      const firstWordAt = rawText
+        .toLocaleLowerCase()
+        .indexOf(words[0].toLocaleLowerCase());
+      const lastWordAt = rawText
+        .toLocaleLowerCase()
+        .lastIndexOf(words.at(-1).toLocaleLowerCase());
+      const effectiveStart =
+        firstWordAt > 0
+          ? start + ((end - start) * firstWordAt) / Math.max(1, rawText.length)
+          : start;
+      const effectiveEnd =
+        lastWordAt >= 0
+          ? start +
+            ((end - start) * (lastWordAt + words.at(-1).length)) /
+              Math.max(1, rawText.length)
+          : end;
       return words.map((word, index) => ({
         text: word,
-        start: start + ((end - start) * index) / Math.max(1, words.length),
-        end: start + ((end - start) * (index + 1)) / Math.max(1, words.length),
+        start:
+          effectiveStart +
+          ((effectiveEnd - effectiveStart) * index) / Math.max(1, words.length),
+        end:
+          effectiveStart +
+          ((effectiveEnd - effectiveStart) * (index + 1)) /
+            Math.max(1, words.length),
       }));
     });
   }
@@ -414,8 +557,16 @@ function normalizedWords(text, chunks) {
     }));
 }
 
-function cleanTranscript(text) {
+const NON_VOCAL_CUE =
+  /\b(?:applause|audience|bang|birds|cheering|clapping|crowd|door|drums|explosion|footsteps|glass|instrumental|laughter|music|phone|piano|ringing|shattering|siren|sound effect|thunder|whistling|wind)\b/i;
+
+export function cleanTranscript(text) {
   return text
+    .replace(/\[[^\]]{1,100}\]|\{[^}]{1,100}\}/g, " ")
+    .replace(/\(([^)]{1,100})\)/g, (match, cue) =>
+      NON_VOCAL_CUE.test(cue) ? " " : match,
+    )
+    .replace(/[♪♫♬♩🎵🎶]+/gu, " ")
     .replace(/\s+([,.!?;:])/g, "$1")
     .replace(/\b(all most)\b/gi, (match) =>
       match[0] === "A" ? "Almost" : "almost",
@@ -467,11 +618,7 @@ export function snapChordPositions(lyric, changes) {
 
 export function buildSections(text, chunks, chordTimeline) {
   const cleanedText = cleanTranscript(text);
-  const cleanedChunks = chunks?.map((chunk) => ({
-    ...chunk,
-    text: cleanTranscript(chunk.text),
-  }));
-  const words = normalizedWords(cleanedText, cleanedChunks);
+  const words = normalizedWords(cleanedText, chunks);
   if (!words.length) {
     return [
       {
@@ -487,6 +634,7 @@ export function buildSections(text, chunks, chordTimeline) {
   }
 
   const lines = [];
+  let lastPrintedChord = "";
   for (let index = 0; index < words.length; index += 8) {
     const group = words.slice(index, index + 8);
     const lyric = group
@@ -510,7 +658,7 @@ export function buildSections(text, chunks, chordTimeline) {
     );
     const relevant = [];
     for (const change of [
-      ...(activeAtStart
+      ...(activeAtStart && activeAtStart.chord !== lastPrintedChord
         ? [{ chord: activeAtStart.chord, time: start }]
         : []),
       ...changes,
@@ -537,6 +685,8 @@ export function buildSections(text, chunks, chordTimeline) {
               ),
       })),
     );
+    if (relevant.length) lastPrintedChord = relevant.at(-1).chord;
+    else if (activeAtStart) lastPrintedChord = activeAtStart.chord;
     lines.push({ lyric, chords });
   }
 
@@ -552,6 +702,7 @@ export function buildSections(text, chunks, chordTimeline) {
 
 export async function analyzeAudioFile(filePath, skill, captionChunks) {
   const audio = await decodeAudio(filePath);
+  const chordAudio = await decodeChordAudio(filePath, audio);
   const duration = audio.length / SAMPLE_RATE;
   if (!audio.length) throw new Error("No usable audio was found in that source.");
   if (duration > 12 * 60) {
@@ -559,7 +710,7 @@ export async function analyzeAudioFile(filePath, skill, captionChunks) {
   }
 
   const bpm = estimateTempo(audio);
-  const { timeline, key } = detectChordTimeline(audio, duration, skill);
+  const { timeline, key } = detectChordTimeline(chordAudio, duration, skill);
   let transcription;
   if (captionChunks?.length) {
     transcription = {
@@ -584,11 +735,23 @@ export async function analyzeAudioFile(filePath, skill, captionChunks) {
     transcription.chunks,
     timeline,
   );
+  const displayedChords = [
+    ...new Set(
+      sections.flatMap((section) =>
+        section.lines.flatMap((line) =>
+          line.chords.map((change) => change.chord),
+        ),
+      ),
+    ),
+  ];
 
   return {
     bpm,
     key,
-    chords: [...new Set(timeline.map((change) => change.chord))],
+    chords:
+      displayedChords.length
+        ? displayedChords
+        : [...new Set(timeline.map((change) => change.chord))],
     sections,
     transcript: transcription.text,
     lyricsSource: captionChunks?.length ? "YouTube captions" : "Whisper Small English",
