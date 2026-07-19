@@ -10,7 +10,7 @@ storage.
 > chord positions can be incorrect. Every generated song can be edited and
 > corrected inside the app.
 
-![Fretly landing page with source, instrument, and skill selection](docs/screenshots/landing-chrome.jpg)
+![Fretly landing page with source, instrument, and skill selection](docs/screenshots/landing-chrome-v2.jpg)
 
 ## Highlights
 
@@ -33,7 +33,7 @@ storage.
 
 ### Guitar arrangement — Take Me Home, Country Roads
 
-![Country Roads guitar arrangement with chord diagrams and synchronized lyrics](docs/screenshots/guitar-country-roads-chrome.jpg)
+![Country Roads guitar arrangement with chord diagrams and synchronized lyrics](docs/screenshots/guitar-country-roads-chrome-v2.jpg)
 
 ### Bass arrangement — Treasure
 
