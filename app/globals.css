@@ -656,8 +656,9 @@ legend { margin-bottom: 10px; color: var(--muted); font-size: 10px; font-weight:
 .bass-guide-grid p > b { display: block; color: var(--coral-dark); font: 750 11px/1.5 var(--font-mono), monospace; }
 .stacked-line { min-width: max-content; margin: 0 0 11px; font-family: var(--font-mono), monospace; white-space: pre; overflow: visible; }
 .song-sheet.stacked { overflow-x: auto; overflow-y: visible; }
-.chord-row { position: relative; color: var(--coral); font-size: 12px; font-weight: 750; min-height: 20px; }
+.chord-row { position: relative; color: var(--coral); font-size: 15px; font-weight: 750; min-height: 20px; }
 .stacked-chord-position { position: absolute; top: 0; }
+.stacked-chord-position .chord-reference { font-size: 12px; }
 .lyric-row { font-size: 15px; line-height: 1.5; }
 .sheet-footer { margin: 0 -34px; padding: 16px 34px; background: var(--sage-light); border-radius: 0 0 14px 14px; display: flex; align-items: center; gap: 22px; color: var(--sage); }
 .sheet-footer span { font-size: 10px; font-weight: 750; text-transform: uppercase; letter-spacing: .08em; }

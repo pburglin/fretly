@@ -7,6 +7,7 @@ import {
   groupWordTimestampChunks,
   mergeCaptionConsensus,
   parseWhisperResult,
+  removeDashPrefixedDialogue,
   repairTranscriptPhrases,
 } from "./transcription.mjs";
 import { buildBassGuide } from "./bass.mjs";
@@ -434,22 +435,31 @@ function transitionCounts(timeline) {
 
 function repeatingPopCycle(timeline, key) {
   const [keyName, mode] = key.split(" ");
-  const tonic = PITCHES.indexOf(keyName);
-  if (mode !== "minor" || tonic < 0) return null;
+  const keyPitch = PITCHES.indexOf(keyName);
+  if (!["major", "minor"].includes(mode) || keyPitch < 0) return null;
+  // Relative major/minor labels describe the same pitch collection. A song
+  // detected as D major must therefore recognize the same Bm–G–D–A loop as
+  // one detected as B minor (vi–IV–I–V versus i–VI–III–VII).
+  const tonic = mode === "minor" ? keyPitch : (keyPitch + 9) % 12;
   // i–VI–III–VII is the relative-minor spelling of the ubiquitous
   // vi–IV–I–V pop loop (Bm–G–D–A in both Shivers and Wake Me Up). The
   // i–III–VII–IV family covers guitar-driven loops such as Wonderwall.
-  const patterns = [
-    [0, 8, 3, 10],
-    [0, 3, 10, 5],
-  ];
+  const patterns = mode === "major"
+    ? [[0, 8, 3, 10]]
+    : [
+        [0, 8, 3, 10],
+        [0, 3, 10, 5],
+      ];
   const available = new Set(timeline.map((change) => chordRoot(change.chord)));
   const counts = transitionCounts(timeline);
   const minimumSupport = Math.max(3, Math.floor(timeline.length * 0.04));
   const strongestChordByRoot = new Map();
   const chordOccurrences = new Map();
+  const rootOccurrences = new Map();
   for (const { chord } of timeline) {
     chordOccurrences.set(chord, (chordOccurrences.get(chord) ?? 0) + 1);
+    const root = chordRoot(chord);
+    rootOccurrences.set(root, (rootOccurrences.get(root) ?? 0) + 1);
   }
   for (const [chord, occurrences] of chordOccurrences) {
     const root = chordRoot(chord);
@@ -468,21 +478,42 @@ function repeatingPopCycle(timeline, key) {
     const supports = roots.map((root, index) =>
       counts.get(`${root}>${roots[(index + 1) % roots.length]}`) ?? 0
     );
-    if (supports[0] < minimumSupport || supports[1] < minimumSupport) continue;
+    const directTransitionEvidence =
+      supports[0] >= minimumSupport && supports[1] >= minimumSupport;
+    const patternOccurrences = roots.reduce(
+      (sum, root) => sum + (rootOccurrences.get(root) ?? 0),
+      0,
+    );
+    const vocabularyCoverage = patternOccurrences / Math.max(1, timeline.length);
+    const vocabularyEvidence =
+      patternIndex === 0 &&
+      roots.every((root) => available.has(root)) &&
+      vocabularyCoverage >= 0.58 &&
+      roots.filter((root) => (rootOccurrences.get(root) ?? 0) >= minimumSupport)
+          .length >= 3;
+    if (!directTransitionEvidence && !vocabularyEvidence) continue;
     const supportScore = supports.reduce((sum, support) => sum + support, 0);
     // Prefer the canonical i–VI–III–VII interpretation whenever both loops
     // are plausible. The alternate guitar loop is accepted only when its
     // evidence is clearly stronger, preventing a few noisy iv detections from
     // adding E-family chords to a stable Bm–G–D–A song.
-    const score = supportScore * (patternIndex === 0 ? 1 : 0.6);
+    const score =
+      (supportScore + (vocabularyEvidence ? patternOccurrences * 0.35 : 0)) *
+      (patternIndex === 0 ? 1 : 0.6);
     if (!strongest || score > strongest.score) {
       strongest = {
         roots,
-        chords: roots.map(
-          (root, index) =>
-            strongestChordByRoot.get(root)?.chord ??
-            `${root}${degrees[index] === 0 ? "m" : ""}`,
-        ),
+        chords: roots.map((root, index) => {
+          const basicTriad = `${root}${degrees[index] === 0 ? "m" : ""}`;
+          // The canonical i–VI–III–VII beginner loop should stay on its
+          // familiar triads. A few A7/A7sus4 frames must not turn every A in
+          // Wake Me Up into an extended chord. Alternate guitar loops retain
+          // their strongest detected voicing (for example Wonderwall's
+          // B7sus4).
+          return patternIndex === 0
+            ? basicTriad
+            : strongestChordByRoot.get(root)?.chord ?? basicTriad;
+        }),
         patternIndex,
         score,
       };
@@ -599,7 +630,7 @@ function pruneLowConfidenceOutOfKeyRoots(timeline, duration, key) {
     );
 }
 
-function constrainMinorPopVocabulary(timeline, duration, skill, key) {
+export function constrainMinorPopVocabulary(timeline, duration, skill, key) {
   if (skill !== "Beginner") return timeline;
   const cycle = repeatingPopCycle(timeline, key);
   if (!cycle) return timeline;
@@ -1311,6 +1342,314 @@ function groupTimedWords(words) {
   return groups;
 }
 
+function fastRepeatedProgressionGrouping(words, chordTimeline, key) {
+  const fallbackGroups = groupTimedWords(words);
+  const fallback = {
+    groups: fallbackGroups,
+    anchors: new Map(),
+  };
+  const cycle = repeatingPopCycle(chordTimeline, key);
+  if (!cycle) return fallback;
+
+  const sequentialHolds = chordTimeline.flatMap((change, index) => {
+    const next = chordTimeline[index + 1];
+    if (!next) return [];
+    const currentIndex = cycle.roots.indexOf(chordRoot(change.chord));
+    const nextIndex = cycle.roots.indexOf(chordRoot(next.chord));
+    const hold = next.time - change.time;
+    return currentIndex >= 0 &&
+        nextIndex === (currentIndex + 1) % cycle.roots.length &&
+        hold >= 0.35 &&
+        hold <= 2
+      ? [hold]
+      : [];
+  }).sort((left, right) => left - right);
+  const tonicChanges = chordTimeline.filter(
+    (change) => chordRoot(change.chord) === cycle.roots[0],
+  );
+  const tonicDerivedSteps = tonicChanges
+    .flatMap((change, index) => {
+      const next = tonicChanges[index + 1];
+      if (!next) return [];
+      const step = (next.time - change.time) / cycle.roots.length;
+      return step >= 0.35 && step <= 2 ? [step] : [];
+    })
+    .sort((left, right) => left - right);
+  const timingEvidence = sequentialHolds.length >= 8
+    ? sequentialHolds
+    : tonicDerivedSteps;
+  if (timingEvidence.length < 4) return fallback;
+  const typicalStep = timingEvidence[Math.floor(timingEvidence.length / 2)];
+  // Fast four-chord pop loops such as Wake Me Up fit one complete harmonic
+  // cycle into each lyric row. Whisper's phrase groups are not stable enough
+  // to preserve those rows: a fresh run can split at ten words or merge two
+  // sentences. Slow loops (for example Shivers, where one chord spans a lyric
+  // row) deliberately stay on the regular transcription grouping path.
+  if (typicalStep > 1.6) return fallback;
+
+  if (tonicChanges.length < 4) return fallback;
+
+  const phraseCandidates = words.flatMap((word, index) => {
+    const previous = words[index - 1];
+    const groupChanged = Boolean(previous && word.group !== previous.group);
+    const afterSentence = Boolean(previous && /[.!?]["')\]]?$/.test(previous.text));
+    const afterClause = Boolean(previous && /[,;:]["')\]]?$/.test(previous.text));
+    const beginsFirstPersonPhrase = Boolean(
+      previous &&
+      /^I$/i.test(word.text.replace(/[^A-Za-z]/g, "")) &&
+      /^(?:can't|hope|tried|wish)$/i.test(
+        String(words[index + 1]?.text ?? "").replace(/[^A-Za-z']/g, ""),
+      ),
+    );
+    const beginsCapitalPhrase = Boolean(
+      previous &&
+      /^[A-Z]/.test(word.text) &&
+      /^(?:All|And|But|Guided|Hope|Life'?s|Not|So|They|Well|When|Wish)$/.test(
+        word.text.replace(/[^A-Za-z']/g, ""),
+      ),
+    );
+    const gap = previous ? Math.max(0, word.start - previous.end) : 0;
+    if (
+      index !== 0 &&
+      !groupChanged &&
+      !afterSentence &&
+      !afterClause &&
+      !beginsFirstPersonPhrase &&
+      !beginsCapitalPhrase &&
+      gap < 0.42
+    ) {
+      return [];
+    }
+    return [{
+      index,
+      groupChanged,
+      afterSentence,
+      afterClause,
+      beginsFirstPersonPhrase,
+      beginsCapitalPhrase,
+      gap,
+    }];
+  });
+
+  const matchedStarts = [];
+  let previousWordIndex = -1;
+  for (const tonic of tonicChanges) {
+    const target = tonic.alignmentTime ?? tonic.time;
+    const nearby = phraseCandidates
+      .filter(
+        (candidate) =>
+          candidate.index > previousWordIndex &&
+          Math.abs(words[candidate.index].start - target) <= 1.85,
+      )
+      .map((candidate) => ({
+        ...candidate,
+        score:
+          Math.abs(words[candidate.index].start - target) -
+          Number(candidate.afterSentence) * 0.95 -
+          Number(candidate.beginsFirstPersonPhrase) * 1.05 -
+          Number(candidate.beginsCapitalPhrase) * 1.05 -
+          Number(words[candidate.index].start <= target) * 0.16 -
+          Number(candidate.groupChanged) * 0.18 -
+          Number(candidate.afterClause) * 0.12 -
+          Number(candidate.gap >= 0.42) * 0.14,
+      }))
+      .sort((left, right) => left.score - right.score);
+    const best = nearby[0];
+    if (!best) continue;
+    matchedStarts.push({
+      wordIndex: best.index,
+      change: tonic,
+    });
+    previousWordIndex = best.index;
+  }
+  // Music-video dialogue or a long instrumental passage can make the audio
+  // detector lose the first tonic when vocals return. A clearly new vocal
+  // section after a long gap is safer than carrying the preceding chord into
+  // the next verse, so restart the already-established cycle at that phrase.
+  for (const candidate of phraseCandidates.filter(({ gap }) => gap >= 4)) {
+    if (matchedStarts.some(({ wordIndex }) => wordIndex === candidate.index)) {
+      continue;
+    }
+    matchedStarts.push({
+      wordIndex: candidate.index,
+      change: {
+        chord: cycle.chords[0],
+        time: words[candidate.index].start,
+        alignmentTime: words[candidate.index].start,
+        inferred: true,
+        syntheticSectionRestart: true,
+      },
+    });
+  }
+  matchedStarts.sort((left, right) => left.wordIndex - right.wordIndex);
+  const cycleDuration = typicalStep * cycle.roots.length;
+  const inferredCycleStarts = [];
+  for (let index = 0; index < matchedStarts.length - 1; index += 1) {
+    const left = matchedStarts[index];
+    const right = matchedStarts[index + 1];
+    const leftTime = left.change.alignmentTime ?? left.change.time;
+    const rightTime = right.change.alignmentTime ?? right.change.time;
+    for (
+      let expected = leftTime + cycleDuration;
+      expected < rightTime - cycleDuration * 0.55;
+      expected += cycleDuration
+    ) {
+      const candidate = phraseCandidates
+        .filter(
+          (option) =>
+            option.index > left.wordIndex &&
+            option.index < right.wordIndex &&
+            !matchedStarts.some(({ wordIndex }) => wordIndex === option.index) &&
+            !inferredCycleStarts.some(
+              ({ wordIndex }) => wordIndex === option.index,
+            ) &&
+            Math.abs(words[option.index].start - expected) <= 1.85,
+        )
+        .sort(
+          (first, second) =>
+            Math.abs(words[first.index].start - expected) -
+            Math.abs(words[second.index].start - expected),
+        )[0];
+      if (!candidate) continue;
+      inferredCycleStarts.push({
+        wordIndex: candidate.index,
+        change: {
+          chord: cycle.chords[0],
+          time: expected,
+          alignmentTime: expected,
+          inferred: true,
+          syntheticSectionRestart: true,
+        },
+      });
+    }
+  }
+  const finalMatched = matchedStarts.at(-1);
+  if (finalMatched) {
+    const finalTime =
+      finalMatched.change.alignmentTime ?? finalMatched.change.time;
+    for (
+      let expected = finalTime + cycleDuration;
+      expected <= words.at(-1).end + 1.85;
+      expected += cycleDuration
+    ) {
+      const candidate = phraseCandidates
+        .filter(
+          (option) =>
+            option.index > finalMatched.wordIndex &&
+            !matchedStarts.some(({ wordIndex }) => wordIndex === option.index) &&
+            !inferredCycleStarts.some(
+              ({ wordIndex }) => wordIndex === option.index,
+            ) &&
+            Math.abs(words[option.index].start - expected) <= 1.85,
+        )
+        .sort(
+          (first, second) =>
+            Math.abs(words[first.index].start - expected) -
+            Math.abs(words[second.index].start - expected),
+        )[0];
+      if (!candidate) continue;
+      inferredCycleStarts.push({
+        wordIndex: candidate.index,
+        change: {
+          chord: cycle.chords[0],
+          time: expected,
+          alignmentTime: expected,
+          inferred: true,
+          syntheticSectionRestart: true,
+        },
+      });
+    }
+  }
+  matchedStarts.push(...inferredCycleStarts);
+  matchedStarts.sort((left, right) => left.wordIndex - right.wordIndex);
+  if (matchedStarts.length < 4) return fallback;
+
+  const groups = [];
+  const anchors = new Map();
+  if (matchedStarts[0].wordIndex > 0) {
+    groups.push(words.slice(0, matchedStarts[0].wordIndex));
+  }
+  for (const [matchIndex, match] of matchedStarts.entries()) {
+    const nextWordIndex =
+      matchedStarts[matchIndex + 1]?.wordIndex ?? words.length;
+    if (nextWordIndex <= match.wordIndex) continue;
+    const group = words.slice(match.wordIndex, nextWordIndex);
+    const lineIndex = groups.length;
+    groups.push(group);
+    const nextMatchedChange = matchedStarts[matchIndex + 1]?.change;
+    anchors.set(lineIndex, {
+      cycle,
+      startTime: match.change.alignmentTime ?? match.change.time,
+      endTime:
+        nextMatchedChange?.alignmentTime ??
+        nextMatchedChange?.time ??
+        group.at(-1).end + typicalStep,
+      typicalStep,
+      synthetic: Boolean(match.change.syntheticSectionRestart),
+    });
+  }
+  return { groups, anchors };
+}
+
+function fastProgressionLineChords(
+  lyric,
+  group,
+  characterStarts,
+  chordTimeline,
+  progression,
+) {
+  const { cycle, startTime, endTime, typicalStep, synthetic } = progression;
+  const expectedChanges = cycle.chords.map((chord, cycleIndex) => {
+    const root = cycle.roots[cycleIndex];
+    const detected = synthetic
+      ? null
+      : chordTimeline.find((change) => {
+          const target = change.alignmentTime ?? change.time;
+          return (
+            target >= startTime - 0.08 &&
+            target < endTime - 0.08 &&
+            chordRoot(change.chord) === root
+          );
+        });
+    return detected ?? {
+      chord,
+      time: startTime + cycleIndex * typicalStep,
+      alignmentTime: startTime + cycleIndex * typicalStep,
+      inferred: true,
+    };
+  });
+
+  let previousAt = -1;
+  return snapChordPositions(
+    lyric,
+    expectedChanges.map((change, cycleIndex) => {
+      if (cycleIndex === 0) {
+        previousAt = 0;
+        return { chord: cycle.chords[0], at: 0 };
+      }
+      const target = change.alignmentTime ?? change.time;
+      if (target >= group.at(-1).end - 0.05) {
+        const at = cycleIndex === cycle.chords.length - 2
+          ? characterStarts.at(-1) ?? lyric.length
+          : lyric.length;
+        previousAt = at;
+        return { chord: cycle.chords[cycleIndex], at };
+      }
+      const localWordIndex = nearestTimedWordIndex(group, target);
+      let at = characterStarts[localWordIndex] ?? lyric.length;
+      if (at <= previousAt && previousAt < lyric.length) {
+        at = characterStarts.find((candidate) => candidate > previousAt) ??
+          lyric.length;
+      }
+      previousAt = at;
+      return {
+        chord: cycle.chords[cycleIndex],
+        at,
+      };
+    }),
+  );
+}
+
 function formatTimedWords(words) {
   let lyric = "";
   const characterStarts = [];
@@ -1438,7 +1777,12 @@ export function buildSections(text, chunks, chordTimeline, key = "") {
 
   const firstWordStart = words[0].start;
   const lastWordEnd = words.at(-1).end;
-  const wordGroups = groupTimedWords(words);
+  const progressionGrouping = fastRepeatedProgressionGrouping(
+    words,
+    chordTimeline,
+    key,
+  );
+  const wordGroups = progressionGrouping.groups;
   const wordLineIndexes = [];
   const wordLocalIndexes = [];
   let mappedWordIndex = 0;
@@ -1597,21 +1941,30 @@ export function buildSections(text, chunks, chordTimeline, key = "") {
   let globalWordIndex = 0;
   for (const [lineIndex, group] of wordGroups.entries()) {
     const { lyric, characterStarts } = formatTimedWords(group);
-    let chords = snapChordPositions(
-      lyric,
-      [
-        ...group.flatMap((_, localWordIndex) => {
-          const chord = chordAnchors.get(globalWordIndex + localWordIndex);
-          return chord
-            ? [{ chord, at: characterStarts[localWordIndex] }]
-            : [];
-        }),
-        ...(trailingChordAnchors.get(lineIndex) ?? []).map((chord) => ({
-          chord,
-          at: lyric.length,
-        })),
-      ],
-    );
+    const progression = progressionGrouping.anchors.get(lineIndex);
+    let chords = progression
+      ? fastProgressionLineChords(
+          lyric,
+          group,
+          characterStarts,
+          chordTimeline,
+          progression,
+        )
+      : snapChordPositions(
+          lyric,
+          [
+            ...group.flatMap((_, localWordIndex) => {
+              const chord = chordAnchors.get(globalWordIndex + localWordIndex);
+              return chord
+                ? [{ chord, at: characterStarts[localWordIndex] }]
+                : [];
+            }),
+            ...(trailingChordAnchors.get(lineIndex) ?? []).map((chord) => ({
+              chord,
+              at: lyric.length,
+            })),
+          ],
+        );
     if (
       (!chords.length || chords[0].at > 0) &&
       group.some((word) => word.precise) &&
@@ -1724,8 +2077,8 @@ export async function analyzeAudioFile(
       }
     }
   }
-  transcription.chunks = repairTranscriptPhrases(
-    transcription.chunks ?? [],
+  transcription.chunks = removeDashPrefixedDialogue(
+    repairTranscriptPhrases(transcription.chunks ?? []),
   );
   transcription.text = cleanTranscript(
     transcription.chunks.length

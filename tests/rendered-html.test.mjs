@@ -6,6 +6,7 @@ import {
   buildSections,
   cleanTranscript,
   completeRepeatedMinorProgression,
+  constrainMinorPopVocabulary,
   detectChordTimeline,
   refineRepeatedProgression,
   refineRelativeKey,
@@ -24,6 +25,7 @@ import {
   groupWordTimestampChunks,
   mergeCaptionConsensus,
   parseWhisperResult,
+  removeDashPrefixedDialogue,
   repairTranscriptPhrases,
 } from "../server/transcription.mjs";
 import { buildBassGuide } from "../server/bass.mjs";
@@ -167,6 +169,12 @@ test("ships mutually exclusive sources and a server-side local analysis pipeline
   assert.match(styles, /\.fretboard \{ display: block/);
   assert.match(styles, /\.chord-tooltip \{[\s\S]*background: #fffef9/);
   assert.match(styles, /repeat\(auto-fill, minmax\(min\(124px, 100%\), 1fr\)\)/);
+  assert.match(styles, /\.chord-row \{[^}]*font-size: 15px/);
+  assert.match(
+    styles,
+    /\.stacked-chord-position \.chord-reference \{[^}]*font-size: 12px/,
+  );
+  assert.match(packageJson, /"dev:api": "node --watch server\/index\.mjs"/);
   assert.match(analyzer, /automatic-speech-recognition/);
   assert.match(analyzer, /onnx-community\/whisper-small\.en/);
   assert.match(analyzer, /"--model",\s*"turbo"/);
@@ -571,6 +579,25 @@ test("repeating minor pop progressions remove detours and recover skipped chords
   );
   assert.equal(shortMissingStep[2].inferred, true);
 
+  const noisyVocabularyLoop = Array.from({ length: 5 }, (_, cycleIndex) =>
+    ["Bm", "D", "G", "A7"].map((chord, chordIndex) => ({
+      chord,
+      time: cycleIndex * 4 + chordIndex,
+      confidence: 0.04,
+    })),
+  ).flat();
+  assert.deepEqual(
+    [...new Set(
+      constrainMinorPopVocabulary(
+        noisyVocabularyLoop,
+        20,
+        "Beginner",
+        "B minor",
+      ).map(({ chord }) => chord),
+    )].sort(),
+    ["A", "Bm", "D", "G"].sort(),
+  );
+
   const alternateGuitarLoop = completeRepeatedMinorProgression(
     [
       { chord: "F#m", time: 0 },
@@ -666,6 +693,73 @@ test("repeating pop progressions use a bounded rate-aware window phase", () => {
   assert.deepEqual(
     shivers.map(({ chord }) => chord),
     shiversTiming.map(({ chord }) => chord),
+  );
+});
+
+test("fast pop loops use the harmonic grid to repair unstable lyric rows", () => {
+  const phrases = [
+    ["Feeling my way through the darkness", 0.1, 2.8, 0],
+    ["Guided by a beating heart", 3, 6.5, 0],
+    ["I can't tell where the journey will end", 8.1, 11.6, 0],
+    ["But I know where to start", 11.9, 14.7, 0],
+  ];
+  const chunks = phrases.flatMap(([phrase, start, end, group]) => {
+    const words = phrase.split(" ");
+    return words.map((text, index) => ({
+      text,
+      timestamp: [
+        start + ((end - start) * index) / words.length,
+        start + ((end - start) * (index + 1)) / words.length,
+      ],
+      probability: 0.99,
+      group,
+    }));
+  });
+  const cycle = ["Bm", "G", "D", "A"];
+  const timeline = Array.from({ length: 8 }, (_, cycleIndex) =>
+    cycle.map((chord, chordIndex) => ({
+      chord,
+      time: cycleIndex * 4 + chordIndex,
+      alignmentTime: cycleIndex * 4 + chordIndex,
+      confidence: 0.05,
+    })),
+  ).flat();
+
+  const lines = buildSections(
+    chunks.map(({ text }) => text).join(" "),
+    chunks,
+    timeline,
+    "B minor",
+  ).flatMap((section) => section.lines);
+
+  assert.deepEqual(
+    lines.slice(0, 4).map(({ lyric }) => lyric),
+    phrases.map(([phrase]) => phrase),
+  );
+  assert.ok(
+    lines.slice(0, 4).every(
+      ({ chords }) => chords.map(({ chord }) => chord).join(",") ===
+        "Bm,G,D,A",
+    ),
+  );
+  assert.equal(lines[0].chords.at(-1).at, lines[0].lyric.length);
+  assert.equal(
+    lines[1].chords.find(({ chord }) => chord === "D").at,
+    lines[1].lyric.indexOf("heart"),
+  );
+  assert.equal(lines[1].chords.at(-1).at, lines[1].lyric.length);
+
+  const relativeMajorLines = buildSections(
+    chunks.map(({ text }) => text).join(" "),
+    chunks,
+    timeline,
+    "D major",
+  ).flatMap((section) => section.lines);
+  assert.ok(
+    relativeMajorLines.slice(0, 4).every(
+      ({ chords }) => chords.map(({ chord }) => chord).join(",") ===
+        "Bm,G,D,A",
+    ),
   );
 });
 
@@ -872,6 +966,32 @@ test("transcript cleanup removes non-vocal cues and musical symbols", () => {
   assert.equal(
     cleanTranscript("All my memories gather round her, minor's lady"),
     "All my memories gather round her, miner's lady",
+  );
+});
+
+test("dash-prefixed music-video dialogue is removed without dropping the sung prefix", () => {
+  assert.deepEqual(
+    removeDashPrefixedDialogue([
+      { text: "I", group: 1 },
+      { text: "was", group: 1 },
+      { text: "lost", group: 1 },
+      { text: "-", group: 1 },
+      { text: "Get", group: 1 },
+      { text: "up!", group: 1 },
+      { text: "- Where", group: 2 },
+      { text: "are", group: 2 },
+      { text: "we", group: 2 },
+      { text: "going?", group: 2 },
+      { text: "I", group: 3 },
+      { text: "tried", group: 3 },
+    ]),
+    [
+      { text: "I", group: 1 },
+      { text: "was", group: 1 },
+      { text: "lost", group: 1 },
+      { text: "I", group: 3 },
+      { text: "tried", group: 3 },
+    ],
   );
 });
 

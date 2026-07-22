@@ -168,6 +168,23 @@ export function repairTranscriptPhrases(chunks) {
   return repaired;
 }
 
+export function removeDashPrefixedDialogue(chunks) {
+  const dialogueStarts = new Map();
+  for (const [index, chunk] of chunks.entries()) {
+    const text = String(chunk.text ?? "").trim();
+    if (!/^[-–—](?:\s|$)/u.test(text)) continue;
+    const group = chunk.group ?? index;
+    if (!dialogueStarts.has(group)) dialogueStarts.set(group, index);
+  }
+  if (!dialogueStarts.size) return chunks;
+
+  return chunks.filter((chunk, index) => {
+    const group = chunk.group ?? index;
+    const dialogueStart = dialogueStarts.get(group);
+    return dialogueStart === undefined || index < dialogueStart;
+  });
+}
+
 function removeLowConfidenceDuplicatePhrases(chunks) {
   const cleaned = [...chunks];
   for (let index = 2; index < cleaned.length; index += 1) {
