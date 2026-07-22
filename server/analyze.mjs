@@ -5,12 +5,15 @@ import { basename, extname, join } from "node:path";
 import { pipeline } from "@huggingface/transformers";
 import {
   groupWordTimestampChunks,
+  mergeCaptionConsensus,
   parseWhisperResult,
+  repairTranscriptPhrases,
 } from "./transcription.mjs";
 import { buildBassGuide } from "./bass.mjs";
 
 const SAMPLE_RATE = 16_000;
 const CHORD_LEAD_SECONDS = 0.3;
+const CHORD_ALIGNMENT_CENTER_SECONDS = 0.375;
 const PITCHES = ["C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B"];
 const MODEL_ID = "onnx-community/whisper-small.en";
 
@@ -21,6 +24,10 @@ const CHORD_QUALITIES = {
     // Dominant sevenths such as E7 are common open chords and should not be
     // discarded merely because the player selected the beginner arrangement.
     { suffix: "7", intervals: [0, 4, 7, 10], penalty: 0.042 },
+    // Suspended dominant shapes are central to beginner arrangements such as
+    // Wonderwall. Treating their fourth as an out-of-key note made the
+    // detector skip the chord completely.
+    { suffix: "7sus4", intervals: [0, 5, 7, 10], penalty: 0.05 },
   ],
   Intermediate: [
     { suffix: "", intervals: [0, 4, 7], penalty: 0 },
@@ -30,6 +37,7 @@ const CHORD_QUALITIES = {
     { suffix: "m7", intervals: [0, 3, 7, 10], penalty: 0.045 },
     { suffix: "sus2", intervals: [0, 2, 7], penalty: 0.05 },
     { suffix: "sus4", intervals: [0, 5, 7], penalty: 0.05 },
+    { suffix: "7sus4", intervals: [0, 5, 7, 10], penalty: 0.052 },
   ],
   Expert: [
     { suffix: "", intervals: [0, 4, 7], penalty: 0 },
@@ -39,6 +47,7 @@ const CHORD_QUALITIES = {
     { suffix: "m7", intervals: [0, 3, 7, 10], penalty: 0.026 },
     { suffix: "sus2", intervals: [0, 2, 7], penalty: 0.032 },
     { suffix: "sus4", intervals: [0, 5, 7], penalty: 0.032 },
+    { suffix: "7sus4", intervals: [0, 5, 7, 10], penalty: 0.034 },
     { suffix: "6", intervals: [0, 4, 7, 9], penalty: 0.034 },
     { suffix: "m6", intervals: [0, 3, 7, 9], penalty: 0.036 },
     { suffix: "dim", intervals: [0, 3, 6], penalty: 0.04 },
@@ -403,12 +412,497 @@ function estimateKey(overallChroma) {
 function chordFamily(state) {
   const suffix = state.name.slice(PITCHES[state.root].length);
   if (suffix === "dim" || suffix === "m7b5") return "diminished";
+  if (suffix.includes("sus")) return "suspended";
   if (suffix.startsWith("m") && !suffix.startsWith("maj")) return "minor";
   return "major";
 }
 
 function chordRoot(chord) {
   return chord.match(/^[A-G](?:#|b)?/)?.[0] ?? "";
+}
+
+function transitionCounts(timeline) {
+  const counts = new Map();
+  for (let index = 0; index < timeline.length - 1; index += 1) {
+    const key = `${chordRoot(timeline[index].chord)}>${chordRoot(
+      timeline[index + 1].chord,
+    )}`;
+    counts.set(key, (counts.get(key) ?? 0) + 1);
+  }
+  return counts;
+}
+
+function repeatingPopCycle(timeline, key) {
+  const [keyName, mode] = key.split(" ");
+  const tonic = PITCHES.indexOf(keyName);
+  if (mode !== "minor" || tonic < 0) return null;
+  // i–VI–III–VII is the relative-minor spelling of the ubiquitous
+  // vi–IV–I–V pop loop (Bm–G–D–A in both Shivers and Wake Me Up). The
+  // i–III–VII–IV family covers guitar-driven loops such as Wonderwall.
+  const patterns = [
+    [0, 8, 3, 10],
+    [0, 3, 10, 5],
+  ];
+  const available = new Set(timeline.map((change) => chordRoot(change.chord)));
+  const counts = transitionCounts(timeline);
+  const minimumSupport = Math.max(3, Math.floor(timeline.length * 0.04));
+  const strongestChordByRoot = new Map();
+  const chordOccurrences = new Map();
+  for (const { chord } of timeline) {
+    chordOccurrences.set(chord, (chordOccurrences.get(chord) ?? 0) + 1);
+  }
+  for (const [chord, occurrences] of chordOccurrences) {
+    const root = chordRoot(chord);
+    const strongest = strongestChordByRoot.get(root);
+    if (!strongest || occurrences > strongest.occurrences) {
+      strongestChordByRoot.set(root, { chord, occurrences });
+    }
+  }
+  let strongest = null;
+  for (const [patternIndex, degrees] of patterns.entries()) {
+    const roots = degrees.map((degree) => PITCHES[(tonic + degree) % 12]);
+    // The fourth chord is the one most often hidden by vocals or a short
+    // turnaround. Three present roots and two strongly repeated transitions
+    // are enough evidence to use the pattern as a low-confidence tie-breaker.
+    if (!roots.slice(0, 3).every((root) => available.has(root))) continue;
+    const supports = roots.map((root, index) =>
+      counts.get(`${root}>${roots[(index + 1) % roots.length]}`) ?? 0
+    );
+    if (supports[0] < minimumSupport || supports[1] < minimumSupport) continue;
+    const supportScore = supports.reduce((sum, support) => sum + support, 0);
+    // Prefer the canonical i–VI–III–VII interpretation whenever both loops
+    // are plausible. The alternate guitar loop is accepted only when its
+    // evidence is clearly stronger, preventing a few noisy iv detections from
+    // adding E-family chords to a stable Bm–G–D–A song.
+    const score = supportScore * (patternIndex === 0 ? 1 : 0.6);
+    if (!strongest || score > strongest.score) {
+      strongest = {
+        roots,
+        chords: roots.map(
+          (root, index) =>
+            strongestChordByRoot.get(root)?.chord ??
+            `${root}${degrees[index] === 0 ? "m" : ""}`,
+        ),
+        patternIndex,
+        score,
+      };
+    }
+  }
+  return strongest;
+}
+
+function isCadentialPassingChord(change, previous, next, key) {
+  const [keyName, mode] = key.split(" ");
+  const keyRoot = PITCHES.indexOf(keyName);
+  if (mode !== "major" || keyRoot < 0 || !previous || !next) return false;
+  const degree = (PITCHES.indexOf(chordRoot(change.chord)) - keyRoot + 12) % 12;
+  const previousDegree =
+    (PITCHES.indexOf(chordRoot(previous.chord)) - keyRoot + 12) % 12;
+  const nextDegree =
+    (PITCHES.indexOf(chordRoot(next.chord)) - keyRoot + 12) % 12;
+  return degree === 5 && previousDegree === 7 && nextDegree === 0;
+}
+
+function simplifyRareChordVariants(timeline, duration, key) {
+  const stats = new Map();
+  for (let index = 0; index < timeline.length; index += 1) {
+    const change = timeline[index];
+    const current = stats.get(change.chord) ?? {
+      duration: 0,
+      occurrences: 0,
+    };
+    current.duration += (timeline[index + 1]?.time ?? duration) - change.time;
+    current.occurrences += 1;
+    stats.set(change.chord, current);
+  }
+  const strongestByRoot = new Map();
+  for (const [chord, stat] of stats) {
+    const root = chordRoot(chord);
+    const strongest = strongestByRoot.get(root);
+    if (!strongest || stat.duration > strongest.stat.duration) {
+      strongestByRoot.set(root, { chord, stat });
+    }
+  }
+  const [keyName] = key.split(" ");
+  const keyRoot = PITCHES.indexOf(keyName);
+  const dominant =
+    keyRoot >= 0 ? PITCHES[(keyRoot + 7) % 12] : "";
+
+  return timeline
+    .map((change, index) => {
+      const stat = stats.get(change.chord);
+      const strongest = strongestByRoot.get(chordRoot(change.chord));
+      const nextRoot = chordRoot(timeline[index + 1]?.chord ?? "");
+      const resolvesAsDominant =
+        chordRoot(change.chord) === dominant &&
+        nextRoot === keyName &&
+        /7(?:sus4)?$/.test(change.chord);
+      if (
+        !resolvesAsDominant &&
+        strongest &&
+        strongest.chord !== change.chord &&
+        stat.occurrences <= 2 &&
+        stat.duration <= 3 &&
+        strongest.stat.duration >= stat.duration * 4
+      ) {
+        return { ...change, chord: strongest.chord, simplified: true };
+      }
+      return change;
+    })
+    .filter(
+      (change, index, all) =>
+        index === 0 || change.chord !== all[index - 1].chord,
+    );
+}
+
+function pruneLowConfidenceOutOfKeyRoots(timeline, duration, key) {
+  const [keyName, mode] = key.split(" ");
+  const keyRoot = PITCHES.indexOf(keyName);
+  const allowedDegrees = new Set(
+    Object.keys(KEY_CHORD_FAMILIES[mode] ?? {}).map(Number),
+  );
+  if (keyRoot < 0 || !allowedDegrees.size) return timeline;
+
+  const stats = new Map();
+  for (let index = 0; index < timeline.length; index += 1) {
+    const root = chordRoot(timeline[index].chord);
+    const stat = stats.get(root) ?? {
+      duration: 0,
+      occurrences: 0,
+      maxConfidence: -Infinity,
+    };
+    stat.duration +=
+      (timeline[index + 1]?.time ?? duration) - timeline[index].time;
+    stat.occurrences += 1;
+    stat.maxConfidence = Math.max(
+      stat.maxConfidence,
+      timeline[index].confidence ?? 0,
+    );
+    stats.set(root, stat);
+  }
+  return timeline
+    .filter((change) => {
+      const root = chordRoot(change.chord);
+      const degree = (PITCHES.indexOf(root) - keyRoot + 12) % 12;
+      const stat = stats.get(root);
+      return !(
+        stat &&
+        !allowedDegrees.has(degree) &&
+        stat.occurrences <= 2 &&
+        stat.duration < duration * 0.05 &&
+        stat.maxConfidence < 0.02
+      );
+    })
+    .filter(
+      (change, index, all) =>
+        index === 0 || change.chord !== all[index - 1].chord,
+    );
+}
+
+function constrainMinorPopVocabulary(timeline, duration, skill, key) {
+  if (skill !== "Beginner") return timeline;
+  const cycle = repeatingPopCycle(timeline, key);
+  if (!cycle) return timeline;
+  const [keyName] = key.split(" ");
+  const tonic = PITCHES.indexOf(keyName);
+  const dominant = tonic >= 0 ? PITCHES[(tonic + 7) % 12] : "";
+  const rootStats = new Map();
+  for (let index = 0; index < timeline.length; index += 1) {
+    const root = chordRoot(timeline[index].chord);
+    const stat = rootStats.get(root) ?? {
+      duration: 0,
+      occurrences: 0,
+      maxConfidence: -Infinity,
+    };
+    stat.duration +=
+      (timeline[index + 1]?.time ?? duration) - timeline[index].time;
+    stat.occurrences += 1;
+    stat.maxConfidence = Math.max(
+      stat.maxConfidence,
+      timeline[index].confidence ?? 0,
+    );
+    rootStats.set(root, stat);
+  }
+
+  return timeline
+    .map((change) => {
+      const root = chordRoot(change.chord);
+      const cycleIndex = cycle.roots.indexOf(root);
+      if (cycleIndex >= 0) {
+        return { ...change, chord: cycle.chords[cycleIndex] };
+      }
+      if (root === dominant) return { ...change, chord: root };
+      const stat = rootStats.get(root);
+      if (
+        stat &&
+        stat.duration < duration * 0.06 &&
+        stat.occurrences < 10 &&
+        (cycle.patternIndex === 0 || stat.maxConfidence < 0.02)
+      ) {
+        return null;
+      }
+      return change;
+    })
+    .filter(Boolean)
+    .filter(
+      (change, index, all) =>
+        index === 0 || change.chord !== all[index - 1].chord,
+    );
+}
+
+export function refineRepeatedProgression(timeline, duration, skill, key = "") {
+  if (skill !== "Beginner" || timeline.length < 5) return timeline;
+  const stable = simplifyRareChordVariants(
+    pruneLowConfidenceOutOfKeyRoots(timeline, duration, key),
+    duration,
+    key,
+  ).map((change) => ({ ...change }));
+  const cycle = repeatingPopCycle(stable, key);
+  const rootStats = new Map();
+  for (let index = 0; index < stable.length; index += 1) {
+    const root = chordRoot(stable[index].chord);
+    const stat = rootStats.get(root) ?? { duration: 0, occurrences: 0 };
+    stat.duration +=
+      (stable[index + 1]?.time ?? duration) - stable[index].time;
+    stat.occurrences += 1;
+    rootStats.set(root, stat);
+  }
+
+  let changed = true;
+  while (changed && stable.length > 2) {
+    changed = false;
+    const counts = transitionCounts(stable);
+    for (let index = 1; index < stable.length - 1; index += 1) {
+      const previous = stable[index - 1];
+      const change = stable[index];
+      const next = stable[index + 1];
+      const hold = next.time - change.time;
+      if (isCadentialPassingChord(change, previous, next, key)) {
+        continue;
+      }
+
+      const previousRoot = chordRoot(previous.chord);
+      const root = chordRoot(change.chord);
+      const nextRoot = chordRoot(next.chord);
+      const rootStat = rootStats.get(root);
+      const rareReturnDetour =
+        previousRoot === nextRoot &&
+        rootStat &&
+        rootStat.occurrences <= 2 &&
+        rootStat.duration < duration * 0.04;
+      if (hold > 2.25 && !rareReturnDetour) continue;
+      const direct = counts.get(`${previousRoot}>${nextRoot}`) ?? 0;
+      const into = counts.get(`${previousRoot}>${root}`) ?? 0;
+      const out = counts.get(`${root}>${nextRoot}`) ?? 0;
+
+      let protectedCycleStep = false;
+      let outOfOrderCycleChord = false;
+      if (cycle) {
+        const previousIndex = cycle.roots.indexOf(previousRoot);
+        const chordIndex = cycle.roots.indexOf(root);
+        const nextIndex = cycle.roots.indexOf(nextRoot);
+        if (previousIndex >= 0 && chordIndex >= 0 && nextIndex >= 0) {
+          const expectedChord = (previousIndex + 1) % cycle.roots.length;
+          protectedCycleStep =
+            chordIndex === expectedChord &&
+            nextIndex === (chordIndex + 1) % cycle.roots.length &&
+            change.chord === cycle.chords[chordIndex];
+          outOfOrderCycleChord =
+            chordIndex !== expectedChord && nextIndex === expectedChord;
+        }
+      }
+      if (protectedCycleStep) continue;
+
+      const weak = (change.confidence ?? 1) < 0.025;
+      const unsupportedDetour =
+        direct >= 3 &&
+        direct >= Math.min(into, out) + 2 &&
+        (weak || (hold <= 0.75 && (change.confidence ?? 0) < 0.05));
+      if (
+        rareReturnDetour ||
+        (outOfOrderCycleChord && hold <= 2.25 && (change.confidence ?? 0) < 0.05) ||
+        unsupportedDetour
+      ) {
+        stable.splice(index, 1);
+        changed = true;
+        break;
+      }
+    }
+  }
+  return stable.filter(
+    (change, index, all) =>
+      index === 0 || change.chord !== all[index - 1].chord,
+  );
+}
+
+export function completeRepeatedMinorProgression(
+  timeline,
+  duration,
+  skill,
+  key = "",
+) {
+  if (skill !== "Beginner") return timeline;
+  const cycle = repeatingPopCycle(timeline, key);
+  if (!cycle) return timeline;
+
+  const sequentialHolds = [];
+  for (let index = 0; index < timeline.length - 1; index += 1) {
+    const currentIndex = cycle.roots.indexOf(chordRoot(timeline[index].chord));
+    const nextIndex = cycle.roots.indexOf(chordRoot(timeline[index + 1].chord));
+    const hold = timeline[index + 1].time - timeline[index].time;
+    if (
+      currentIndex >= 0 &&
+      nextIndex === (currentIndex + 1) % cycle.roots.length &&
+      hold >= 0.35 &&
+      hold <= 6
+    ) {
+      sequentialHolds.push(hold);
+    }
+  }
+  sequentialHolds.sort((left, right) => left - right);
+  const typicalStep = sequentialHolds.length
+    ? sequentialHolds[Math.floor(sequentialHolds.length / 2)]
+    : 1;
+
+  const completed = [];
+  for (let index = 0; index < timeline.length; index += 1) {
+    const change = timeline[index];
+    const next = timeline[index + 1];
+    completed.push(change);
+    if (!next) continue;
+
+    const currentIndex = cycle.roots.indexOf(chordRoot(change.chord));
+    const nextIndex = cycle.roots.indexOf(chordRoot(next.chord));
+    if (currentIndex < 0 || nextIndex < 0) continue;
+    const steps = (nextIndex - currentIndex + cycle.roots.length) %
+      cycle.roots.length;
+    if (steps <= 1) continue;
+
+    const gap = next.time - change.time;
+    // A chroma frame is 0.75 seconds wide, so a real one-beat chord can be
+    // absent even when the two surrounding detected changes are only about a
+    // second apart. Once the same four-chord cycle is strongly established,
+    // use its expected order to restore that low-confidence step. This is the
+    // exact Wake Me Up case where D vanished between G and A.
+    const minimumInferredHold = Math.max(
+      0.32,
+      Math.min(0.55, typicalStep * 0.42),
+    );
+    if (gap < steps * minimumInferredHold || next.time > duration) continue;
+    for (let offset = 1; offset < steps; offset += 1) {
+      const time = change.time + (gap * offset) / steps;
+      completed.push({
+        chord: cycle.chords[(currentIndex + offset) % cycle.chords.length],
+        time,
+        alignmentTime: time + CHORD_ALIGNMENT_CENTER_SECONDS,
+        confidence: 0,
+        inferred: true,
+      });
+    }
+  }
+  return completed;
+}
+
+export function alignRepeatedMinorProgression(
+  timeline,
+  duration,
+  skill,
+  key = "",
+) {
+  if (skill !== "Beginner") return timeline;
+  const cycle = repeatingPopCycle(timeline, key);
+  if (!cycle) return timeline;
+  const sequentialHolds = timeline
+    .flatMap((change, index) => {
+      const next = timeline[index + 1];
+      if (!next) return [];
+      const currentIndex = cycle.roots.indexOf(chordRoot(change.chord));
+      const nextIndex = cycle.roots.indexOf(chordRoot(next.chord));
+      const hold = next.time - change.time;
+      return currentIndex >= 0 &&
+          nextIndex === (currentIndex + 1) % cycle.roots.length &&
+          hold >= 0.35 &&
+          hold <= 6
+        ? [hold]
+        : [];
+    })
+    .sort((left, right) => left - right);
+  if (!sequentialHolds.length) return timeline;
+  const typicalStep = sequentialHolds[Math.floor(sequentialHolds.length / 2)];
+  // Window phase is rate-dependent. With fast one-beat changes, the chord
+  // onset is at the leading edge of the 0.75s chroma window; long held
+  // changes are best represented near its center. This bounded correction is
+  // derived once from the song's repeated grid and applied to absolute times,
+  // so it cannot accumulate drift. It gives Wake Me Up roughly 0s and
+  // Shivers +0.375s, retaining Bm/heart and G/tastes instead of moving them to
+  // the beginning of each phrase.
+  const phaseOffset = Math.max(
+    0,
+    Math.min(CHORD_ALIGNMENT_CENTER_SECONDS, typicalStep * 0.2 - 0.2),
+  );
+  return timeline.map((change) =>
+    cycle.roots.includes(chordRoot(change.chord))
+      ? {
+          ...change,
+          alignmentTime: Math.max(
+            0,
+            Math.min(duration, change.time + phaseOffset),
+          ),
+          alignmentOffset: phaseOffset,
+          alignmentSource: change.inferred ? "progression-grid" : "audio-window",
+        }
+      : change
+  );
+}
+
+export function refineRelativeKey(key, timeline, duration) {
+  const [keyName, mode] = key.split(" ");
+  const root = PITCHES.indexOf(keyName);
+  if (root < 0 || !["major", "minor"].includes(mode)) return key;
+  const relativeMode = mode === "minor" ? "major" : "minor";
+  const relativeRoot =
+    PITCHES[(root + (mode === "minor" ? 3 : 9)) % 12];
+
+  const durationFor = (targetRoot, family) => {
+    let total = 0;
+    let occurrences = 0;
+    for (let index = 0; index < timeline.length; index += 1) {
+      const change = timeline[index];
+      const stateRoot = chordRoot(change.chord);
+      const suffix = change.chord.slice(stateRoot.length);
+      const stateFamily =
+        suffix.startsWith("m") && !suffix.startsWith("maj")
+          ? "minor"
+          : suffix.includes("sus")
+            ? "suspended"
+            : "major";
+      if (stateRoot === targetRoot && stateFamily === family) {
+        total += (timeline[index + 1]?.time ?? duration) - change.time;
+        occurrences += 1;
+      }
+    }
+    return { total, occurrences };
+  };
+
+  const current = durationFor(keyName, mode);
+  const relative = durationFor(relativeRoot, relativeMode);
+  const counts = transitionCounts(timeline);
+  const dominantInto = (tonicName) => {
+    const tonicIndex = PITCHES.indexOf(tonicName);
+    if (tonicIndex < 0) return 0;
+    const dominantName = PITCHES[(tonicIndex + 7) % 12];
+    return counts.get(`${dominantName}>${tonicName}`) ?? 0;
+  };
+  const currentCadence = dominantInto(keyName);
+  const relativeCadence = dominantInto(relativeRoot);
+  const cadenceSupportsRelative =
+    relativeCadence >= currentCadence + 2 ||
+    (relativeCadence === 0 && currentCadence === 0);
+  return relative.occurrences >= Math.max(3, current.occurrences) &&
+      relative.total > current.total * 1.02 &&
+      cadenceSupportsRelative
+    ? `${relativeRoot} ${relativeMode}`
+    : key;
 }
 
 function refineDominantSevenths(timeline, duration, key, skill) {
@@ -466,16 +960,18 @@ function keyCompatibility(state, key, skill) {
   const degree = (state.root - keyRoot + 12) % 12;
   const expected =
     (KEY_CHORD_FAMILIES[mode] ?? KEY_CHORD_FAMILIES.major)[degree];
+  const family = chordFamily(state);
   const strength =
     skill === "Beginner" ? 1 : skill === "Intermediate" ? 0.72 : 0.42;
   if (!expected) return -0.012 * strength;
+  if (family === "suspended") return 0.014 * strength;
   if (
     skill === "Beginner" &&
-    expected.includes(chordFamily(state))
+    expected.includes(family)
   ) {
     return BEGINNER_POP_DEGREES[mode]?.has(degree) ? 0.04 : -0.018;
   }
-  return expected.includes(chordFamily(state))
+  return expected.includes(family)
     ? 0.018 * strength
     : -0.045 * strength;
 }
@@ -573,19 +1069,54 @@ export function detectChordTimeline(
       timeline.push({
         chord,
         time: frames[frameIndex].time,
+        alignmentTime:
+          frames[frameIndex].time + CHORD_ALIGNMENT_CENTER_SECONDS,
         confidence: selectedScore - alternativeScore,
       });
     }
   }
 
+  const stabilized = stabilizeChordTimeline(timeline, duration, skill, key);
+  const workingKey = refineRelativeKey(key, stabilized, duration);
+  const constrained = constrainMinorPopVocabulary(
+    stabilized,
+    duration,
+    skill,
+    workingKey,
+  );
+  const denoised = refineRepeatedProgression(
+    constrained,
+    duration,
+    skill,
+    workingKey,
+  );
+  const pruned = constrainMinorPopVocabulary(
+    denoised,
+    duration,
+    skill,
+    workingKey,
+  );
+  const completed = completeRepeatedMinorProgression(
+    pruned,
+    duration,
+    skill,
+    workingKey,
+  );
+  const aligned = alignRepeatedMinorProgression(
+    completed,
+    duration,
+    skill,
+    workingKey,
+  );
+  const refinedKey = refineRelativeKey(workingKey, aligned, duration);
   const result = {
     timeline: refineDominantSevenths(
-      stabilizeChordTimeline(timeline, duration, skill, key),
+      aligned,
       duration,
-      key,
+      refinedKey,
       skill,
     ),
-    key,
+    key: refinedKey,
   };
   if (includeFrames) {
     result.frameCandidates = frames.map((frame) => ({
@@ -682,8 +1213,12 @@ export function stabilizeChordTimeline(timeline, duration, skill, key = "") {
       if (end - start >= minimumHold) continue;
 
       if (isCadentialPassingChord) {
-        if (end - start < 0.6) {
-          stable[index].alignmentTime = Math.max(0, start - 0.5);
+        if (
+          end - start < 0.6 &&
+          !Number.isFinite(stable[index].alignmentTime)
+        ) {
+          stable[index].alignmentTime =
+            start + CHORD_ALIGNMENT_CENTER_SECONDS;
         }
         continue;
       }
@@ -802,12 +1337,14 @@ function nearestTimedWordIndex(words, targetTime) {
     } else if (
       words[index].group !== words[index - 1].group &&
       targetTime < words[index].start &&
-      candidateDistance <= nearestDistance + 0.75
+      targetTime >= words[index - 1].end - 0.18 &&
+      candidateDistance <= nearestDistance + 0.25
     ) {
       // Whisper timestamps and chroma windows can disagree by roughly one
-      // analysis hop. Caption events normally begin at a sung phrase, so favor
-      // the incoming phrase when it is still musically close; this avoids
-      // printing its chord on the final word of the preceding phrase.
+      // analysis hop. Favor the incoming phrase only when the change is at the
+      // actual boundary. An earlier implementation allowed a 0.75 second
+      // look-ahead even while the target sat inside the preceding word, which
+      // progressively pushed otherwise valid changes into the following row.
       nearest = index;
     }
   }
@@ -853,18 +1390,26 @@ export function snapChordPositions(lyric, changes) {
 
   const snapped = [];
   for (const change of changes) {
-    const rawAt = Math.max(0, Math.min(change.at, lyric.length - 1));
-    const at = wordStarts.reduce((nearest, candidate) =>
-      Math.abs(candidate - rawAt) < Math.abs(nearest - rawAt)
-        ? candidate
-        : nearest,
-    );
+    const rawAt = Math.max(0, Math.min(change.at, lyric.length));
+    // A progression can change after the final sung syllable while the band
+    // keeps playing. Preserve that end-of-line position instead of snapping
+    // the chord backward onto the last word (or dropping it in a silent gap).
+    const at = rawAt === lyric.length
+      ? lyric.length
+      : wordStarts.reduce((nearest, candidate) =>
+          Math.abs(candidate - rawAt) < Math.abs(nearest - rawAt)
+            ? candidate
+            : nearest,
+        );
     const next = { chord: change.chord, at };
-    if (snapped.at(-1)?.at === at) {
+    if (snapped.at(-1)?.at === at && at !== lyric.length) {
       // When two changes land on the same word, the later (incoming) chord is
       // the one the player needs to see.
       snapped[snapped.length - 1] = next;
     } else {
+      // Multiple changes during the rest after a lyric line are a playable
+      // turnaround, not a collision. Keep each one (for example D then A at
+      // the end of a Wake Me Up verse row).
       snapped.push(next);
     }
   }
@@ -874,7 +1419,7 @@ export function snapChordPositions(lyric, changes) {
   );
 }
 
-export function buildSections(text, chunks, chordTimeline) {
+export function buildSections(text, chunks, chordTimeline, key = "") {
   const cleanedText = cleanTranscript(text);
   const words = normalizedWords(cleanedText, chunks);
   if (!words.length) {
@@ -893,36 +1438,101 @@ export function buildSections(text, chunks, chordTimeline) {
 
   const firstWordStart = words[0].start;
   const lastWordEnd = words.at(-1).end;
-  const activeAtStart =
+  const wordGroups = groupTimedWords(words);
+  const wordLineIndexes = [];
+  const wordLocalIndexes = [];
+  let mappedWordIndex = 0;
+  wordGroups.forEach((group, lineIndex) => {
+    group.forEach((_, localIndex) => {
+      wordLineIndexes[mappedWordIndex] = lineIndex;
+      wordLocalIndexes[mappedWordIndex] = localIndex;
+      mappedWordIndex += 1;
+    });
+  });
+  let activeAtStart =
     chordTimeline
       .filter(
         (change) => change.time <= firstWordStart + CHORD_LEAD_SECONDS,
       )
       .at(-1) ?? chordTimeline[0];
+  const [keyRoot, keyMode] = key.split(" ");
+  const activeRoot = chordRoot(activeAtStart?.chord ?? "");
+  const activeIsMinor = /m(?!aj)/.test(
+    String(activeAtStart?.chord ?? "").slice(activeRoot.length),
+  );
+  const incomingAtStart = chordTimeline.find(
+    (change) => change.time > firstWordStart + CHORD_LEAD_SECONDS,
+  );
+  const incomingRoot = chordRoot(incomingAtStart?.chord ?? "");
+  const incomingIsMinor = /m(?!aj)/.test(
+    String(incomingAtStart?.chord ?? "").slice(incomingRoot.length),
+  );
+  const incomingTarget =
+    incomingAtStart?.alignmentTime ?? incomingAtStart?.time ?? Infinity;
+  const incomingIsTonic =
+    incomingRoot === keyRoot &&
+    ((keyMode === "minor" && incomingIsMinor) ||
+      (keyMode === "major" && !incomingIsMinor));
+  const activeIsTonic =
+    activeRoot === keyRoot &&
+    ((keyMode === "minor" && activeIsMinor) ||
+      (keyMode === "major" && !activeIsMinor));
+  const suppressFirstLineIntroChord = Boolean(
+    activeAtStart &&
+    incomingAtStart &&
+    incomingIsTonic &&
+    !activeIsTonic &&
+    firstWordStart - activeAtStart.time >= 3 &&
+    incomingTarget - firstWordStart <= 2.15
+  );
+  if (suppressFirstLineIntroChord) {
+    // A vocal pickup can begin over the tail of an instrumental turnaround.
+    // Do not print that old instrumental chord at the first lyric word and do
+    // not pull the incoming tonic forward either. Its absolute audio time will
+    // place it on the actual word (Bm on "heart" in Shivers).
+    activeAtStart = null;
+  }
   const timedChanges = chordTimeline.filter(
-    (change) =>
-      change.time > firstWordStart + CHORD_LEAD_SECONDS + 0.05 &&
-      change.time <= lastWordEnd + CHORD_LEAD_SECONDS,
+    (change) => {
+      const targetTime = change.alignmentTime ?? change.time;
+      return (
+        targetTime > firstWordStart + CHORD_LEAD_SECONDS + 0.05 &&
+        targetTime <= lastWordEnd + CHORD_LEAD_SECONDS
+      );
+    },
   );
   const chordAnchors = new Map();
+  const trailingChordAnchors = new Map();
   let previousChord = "";
-  let previousAnchor = -1;
-  for (const [changeIndex, change] of [
+  const anchorChanges = [
     ...(activeAtStart
       ? [{ chord: activeAtStart.chord, time: firstWordStart }]
       : []),
     ...timedChanges,
-  ].entries()) {
+  ];
+  for (const [changeIndex, change] of anchorChanges.entries()) {
     if (change.chord === previousChord) continue;
+    const targetTime = change.alignmentTime ?? change.time;
+    const nextChange = anchorChanges[changeIndex + 1];
+    const nextTarget =
+      nextChange?.alignmentTime ?? nextChange?.time ?? Infinity;
+    const isSyntheticStart = changeIndex === 0 && Boolean(activeAtStart);
+    const upcomingWordIndex = words.findIndex(
+      (word) => word.start >= targetTime,
+    );
+    const upcomingWord =
+      upcomingWordIndex >= 0 ? words[upcomingWordIndex] : null;
+    const precedingWord =
+      upcomingWordIndex > 0 ? words[upcomingWordIndex - 1] : null;
     let wordIndex =
-      changeIndex === 0
+      isSyntheticStart
         ? 0
         : nearestTimedWordIndex(
             words,
-            change.alignmentTime ?? change.time,
+            targetTime,
           );
-    if (changeIndex > 0) {
-      const targetTime = change.alignmentTime ?? change.time;
+    let trailingLineIndex = -1;
+    if (!isSyntheticStart) {
       const targetWord = words[wordIndex];
       const distance =
         targetTime < targetWord.start
@@ -931,37 +1541,88 @@ export function buildSections(text, chunks, chordTimeline) {
             ? targetTime - targetWord.end
             : 0;
       if (distance > 1.6) continue;
-      wordIndex = Math.max(wordIndex, previousAnchor + 1);
-      if (wordIndex >= words.length) continue;
+
+      const changeFallsBetweenLines =
+        upcomingWord &&
+        precedingWord &&
+        targetTime > precedingWord.end &&
+        wordLineIndexes[upcomingWordIndex - 1] !==
+          wordLineIndexes[upcomingWordIndex];
+      if (changeFallsBetweenLines) {
+        const distanceFromPrevious = targetTime - precedingWord.end;
+        const distanceToUpcoming = upcomingWord.start - targetTime;
+        const nextChangeClaimsUpcomingWord =
+          nextTarget <= upcomingWord.end + 0.05;
+        if (
+          distanceFromPrevious <= distanceToUpcoming ||
+          nextChangeClaimsUpcomingWord
+        ) {
+          trailingLineIndex = wordLineIndexes[upcomingWordIndex - 1];
+        } else {
+          wordIndex = upcomingWordIndex;
+        }
+      } else if (!upcomingWord && targetTime > words.at(-1).end) {
+        trailingLineIndex = wordGroups.length - 1;
+      } else {
+        const lineIndex = wordLineIndexes[wordIndex];
+        const isLastWordInLine =
+          wordLocalIndexes[wordIndex] === wordGroups[lineIndex].length - 1;
+        const wordDuration = Math.max(0.01, targetWord.end - targetWord.start);
+        const wordProgress = (targetTime - targetWord.start) / wordDuration;
+        const nextLineFirstWord = wordGroups[lineIndex + 1]?.[0];
+        if (
+          isLastWordInLine &&
+          wordProgress >= 0.88 &&
+          (!nextLineFirstWord || nextLineFirstWord.start - targetTime >= 0.2)
+        ) {
+          trailingLineIndex = lineIndex;
+        }
+      }
+    }
+    if (trailingLineIndex >= 0) {
+      const trailing = trailingChordAnchors.get(trailingLineIndex) ?? [];
+      if (trailing.at(-1) !== change.chord) trailing.push(change.chord);
+      trailingChordAnchors.set(trailingLineIndex, trailing);
+      previousChord = change.chord;
+      continue;
     }
     // A chord can begin just before a caption boundary. Anchoring against the
     // complete timed transcript assigns it to the new phrase once, instead of
     // allowing overlapping line tolerances to print it on the preceding line.
     chordAnchors.set(wordIndex, change.chord);
     previousChord = change.chord;
-    previousAnchor = wordIndex;
   }
 
   const lines = [];
   let globalWordIndex = 0;
-  for (const group of groupTimedWords(words)) {
+  for (const [lineIndex, group] of wordGroups.entries()) {
     const { lyric, characterStarts } = formatTimedWords(group);
     let chords = snapChordPositions(
       lyric,
-      group.flatMap((_, localWordIndex) => {
-        const chord = chordAnchors.get(globalWordIndex + localWordIndex);
-        return chord
-          ? [{ chord, at: characterStarts[localWordIndex] }]
-          : [];
-      }),
+      [
+        ...group.flatMap((_, localWordIndex) => {
+          const chord = chordAnchors.get(globalWordIndex + localWordIndex);
+          return chord
+            ? [{ chord, at: characterStarts[localWordIndex] }]
+            : [];
+        }),
+        ...(trailingChordAnchors.get(lineIndex) ?? []).map((chord) => ({
+          chord,
+          at: lyric.length,
+        })),
+      ],
     );
     if (
       (!chords.length || chords[0].at > 0) &&
-      group.some((word) => word.precise)
+      group.some((word) => word.precise) &&
+      !(lineIndex === 0 && suppressFirstLineIntroChord)
     ) {
       const activeChord =
         chordTimeline
-          .filter((change) => change.time <= group[0].start + 0.15)
+          .filter(
+            (change) =>
+              (change.alignmentTime ?? change.time) <= group[0].start + 0.15,
+          )
           .at(-1)?.chord;
       if (activeChord) {
         chords =
@@ -988,7 +1649,12 @@ export async function analyzeAudioFile(
   filePath,
   skill,
   captionChunks,
-  { includeDebug = false, sourceContext = "", instrument = "guitar" } = {},
+  {
+    includeDebug = false,
+    sourceContext = "",
+    instrument = "guitar",
+    preferCaptionTranscription = false,
+  } = {},
 ) {
   const audio = await decodeAudio(filePath);
   const chordAudio = await decodeChordAudio(filePath, audio);
@@ -1007,31 +1673,70 @@ export async function analyzeAudioFile(
     includeFrames: includeDebug,
   });
   let transcription;
-  if (captionChunks?.length) {
+  let lyricsSource;
+  let captionCorrections = [];
+  if (preferCaptionTranscription && captionChunks?.length) {
     transcription = {
       text: captionChunks.map((chunk) => chunk.text).join(" "),
       chunks: captionChunks,
     };
+    lyricsSource = "YouTube captions";
   } else {
     try {
       transcription = await transcribeWithWhisperCli(
         filePath,
         sourceContext,
       );
+      if (captionChunks?.length) {
+        const consensus = mergeCaptionConsensus(
+          transcription.chunks,
+          captionChunks,
+        );
+        transcription = {
+          text: consensus.chunks.map((chunk) => chunk.text).join(" "),
+          chunks: consensus.chunks,
+        };
+        captionCorrections = consensus.corrections;
+      }
+      lyricsSource = captionCorrections.length
+        ? "Whisper Turbo with local caption consensus"
+        : "Whisper Turbo with word timestamps";
     } catch (error) {
-      console.warn(
-        `[fretly] Whisper Turbo unavailable; using compact fallback: ${
-          error instanceof Error ? error.message : error
-        }`,
-      );
-      transcription = await transcribeWithTransformers(audio);
+      if (captionChunks?.length) {
+        console.warn(
+          `[fretly] Whisper Turbo unavailable; using timed YouTube captions: ${
+            error instanceof Error ? error.message : error
+          }`,
+        );
+        transcription = {
+          text: captionChunks.map((chunk) => chunk.text).join(" "),
+          chunks: captionChunks,
+        };
+        lyricsSource = "YouTube captions";
+      } else {
+        console.warn(
+          `[fretly] Whisper Turbo unavailable; using compact fallback: ${
+            error instanceof Error ? error.message : error
+          }`,
+        );
+        transcription = await transcribeWithTransformers(audio);
+        lyricsSource = "Whisper Small local fallback";
+      }
     }
   }
-  transcription.text = cleanTranscript(transcription.text);
+  transcription.chunks = repairTranscriptPhrases(
+    transcription.chunks ?? [],
+  );
+  transcription.text = cleanTranscript(
+    transcription.chunks.length
+      ? transcription.chunks.map((chunk) => chunk.text).join(" ")
+      : transcription.text,
+  );
   const sections = buildSections(
     transcription.text,
     transcription.chunks,
     timeline,
+    key,
   );
   const displayedChords = [
     ...new Set(
@@ -1054,9 +1759,7 @@ export async function analyzeAudioFile(
     chords,
     sections,
     transcript: transcription.text,
-    lyricsSource: captionChunks?.length
-      ? "YouTube captions"
-      : "Whisper Turbo with word timestamps",
+    lyricsSource,
     duration,
   };
   if (instrument === "bass") {
@@ -1067,6 +1770,7 @@ export async function analyzeAudioFile(
       chordTimeline: timeline,
       chordFrameCandidates: frameCandidates ?? [],
       transcriptionChunks: transcription.chunks ?? [],
+      captionCorrections,
     };
   }
   return result;

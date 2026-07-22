@@ -2,16 +2,29 @@ import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import test from "node:test";
 import {
+  alignRepeatedMinorProgression,
   buildSections,
   cleanTranscript,
+  completeRepeatedMinorProgression,
   detectChordTimeline,
+  refineRepeatedProgression,
+  refineRelativeKey,
   snapChordPositions,
   stabilizeChordTimeline,
 } from "../server/analyze.mjs";
+import {
+  evaluateSongQuality,
+  keysEquivalent,
+  scoreChordAlignment,
+  scoreChordVocabulary,
+  scoreTranscriptAnchors,
+} from "../server/quality.mjs";
 import { parseJson3Captions } from "../server/captions.mjs";
 import {
   groupWordTimestampChunks,
+  mergeCaptionConsensus,
   parseWhisperResult,
+  repairTranscriptPhrases,
 } from "../server/transcription.mjs";
 import { buildBassGuide } from "../server/bass.mjs";
 import { BASS_SKILL_COPY, buildBassPattern } from "../app/bass.ts";
@@ -28,8 +41,12 @@ import {
   serializeLyricLine,
   serializeSection,
 } from "../app/editor.ts";
-import { buildChordRows } from "../app/chord-view.ts";
+import {
+  buildChordRows,
+  detectRepeatedChordCycle,
+} from "../app/chord-view.ts";
 import { adviseCapo } from "../app/capo.ts";
+import { SONG_QUALITY_REFERENCES } from "./fixtures/song-quality-references.mjs";
 
 async function render() {
   const workerUrl = new URL("../dist/server/index.js", import.meta.url);
@@ -137,7 +154,7 @@ test("ships mutually exclusive sources and a server-side local analysis pipeline
   assert.match(page, /Get a capo recommendation/);
   assert.match(page, /className="chord-only-view"/);
   assert.match(page, /Print chord view/);
-  assert.match(page, /buildChordRows\(section\.lines\)/);
+  assert.match(page, /buildChordRows\(section\.lines, repeatedCycle\)/);
   assert.match(styles, /@media print/);
   assert.match(styles, /\.sheet-editor/);
   assert.match(styles, /\.chord-view-selected \.song-hero/);
@@ -297,6 +314,28 @@ test("chord view produces compact progression rows without adjacent duplicates",
   );
 });
 
+test("chord view restores a strongly repeated four-chord bar across cue wraps", () => {
+  const rows = [
+    ["Bm", "G", "D", "A"],
+    ["Bm", "G", "D"],
+    ["A", "Bm", "G", "D"],
+    ["A", "Bm", "G"],
+    ["D", "A", "Bm", "G"],
+    ["D", "A"],
+    ["Bm", "G", "D", "A"],
+  ].map((chords) => ({
+    chords: chords.map((chord, index) => ({ chord, at: index * 4 })),
+  }));
+  const cycle = detectRepeatedChordCycle(rows);
+  assert.deepEqual(cycle, ["Bm", "G", "D", "A"]);
+  assert.deepEqual(buildChordRows(rows.slice(0, 4), cycle), [
+    ["Bm", "G", "D", "A"],
+    ["Bm", "G", "D", "A"],
+    ["Bm", "G", "D", "A"],
+    ["Bm", "G", "D", "A"],
+  ]);
+});
+
 test("editable chord markers preserve chord positions through lyric and section changes", () => {
   const line = {
     lyric: "Almost heaven",
@@ -398,12 +437,18 @@ test("chord detection follows a complete beginner progression instead of collaps
     }
   });
 
-  const detected = detectChordTimeline(
+  const detection = detectChordTimeline(
     audio,
     chordSeconds * progression.length,
     "Beginner",
-  ).timeline.map(({ chord }) => chord);
+  );
+  const detected = detection.timeline.map(({ chord }) => chord);
   assert.deepEqual(detected, progression.map(([chord]) => chord));
+  assert.ok(
+    detection.timeline.every(
+      (change) => change.alignmentTime > change.time,
+    ),
+  );
 });
 
 test("beginner smoothing removes brief false chords from a stable pop progression", () => {
@@ -437,6 +482,382 @@ test("beginner smoothing removes brief false chords from a stable pop progressio
       "B minor",
     ).map(({ chord }) => chord),
     ["Bm", "G", "D"],
+  );
+});
+
+test("repeating minor pop progressions remove detours and recover skipped chords", () => {
+  const noisy = [
+    { chord: "Bm", time: 0, confidence: 0.08 },
+    { chord: "A", time: 1.5, confidence: 0.01 },
+    { chord: "G", time: 3, confidence: 0.06 },
+    { chord: "A", time: 4.5, confidence: 0.01 },
+    { chord: "D", time: 6, confidence: 0.06 },
+    { chord: "A", time: 9, confidence: 0.05 },
+    { chord: "Bm", time: 12, confidence: 0.08 },
+    { chord: "G", time: 15, confidence: 0.06 },
+    { chord: "D", time: 18, confidence: 0.06 },
+    { chord: "A", time: 21, confidence: 0.05 },
+    { chord: "Bm", time: 24, confidence: 0.08 },
+    { chord: "G", time: 27, confidence: 0.06 },
+    { chord: "D", time: 30, confidence: 0.06 },
+    { chord: "A", time: 33, confidence: 0.05 },
+    { chord: "Bm", time: 36, confidence: 0.08 },
+    { chord: "G", time: 39, confidence: 0.06 },
+    { chord: "D", time: 42, confidence: 0.06 },
+    { chord: "A", time: 45, confidence: 0.05 },
+  ];
+  const denoised = refineRepeatedProgression(
+    noisy,
+    48,
+    "Beginner",
+    "B minor",
+  );
+  assert.deepEqual(
+    denoised.slice(0, 4).map(({ chord }) => chord),
+    ["Bm", "G", "D", "A"],
+  );
+
+  const missingFourth = [
+    { chord: "Bm", time: 0 },
+    { chord: "G", time: 1 },
+    { chord: "D", time: 2 },
+    { chord: "Bm", time: 4 },
+    { chord: "G", time: 5 },
+    { chord: "D", time: 6 },
+    { chord: "Bm", time: 8 },
+    { chord: "G", time: 9 },
+    { chord: "D", time: 10 },
+    { chord: "Bm", time: 12 },
+    { chord: "G", time: 13 },
+    { chord: "D", time: 14 },
+  ];
+  const completed = completeRepeatedMinorProgression(
+    missingFourth,
+    16,
+    "Beginner",
+    "B minor",
+  );
+  assert.deepEqual(
+    completed.slice(0, 5).map(({ chord }) => chord),
+    ["Bm", "G", "D", "A", "Bm"],
+  );
+  assert.equal(completed[3].inferred, true);
+
+  const shortMissingStep = completeRepeatedMinorProgression(
+    [
+      { chord: "Bm", time: 0, confidence: 0.08 },
+      { chord: "G", time: 1.125, confidence: 0.05 },
+      { chord: "A", time: 2.25, confidence: 0.004 },
+      { chord: "Bm", time: 3.375, confidence: 0.07 },
+      { chord: "G", time: 4.5, confidence: 0.05 },
+      { chord: "D", time: 5.625, confidence: 0.04 },
+      { chord: "A", time: 6.75, confidence: 0.04 },
+      { chord: "Bm", time: 7.875, confidence: 0.07 },
+      { chord: "G", time: 9, confidence: 0.05 },
+      { chord: "D", time: 10.125, confidence: 0.04 },
+      { chord: "A", time: 11.25, confidence: 0.04 },
+      { chord: "Bm", time: 12.375, confidence: 0.07 },
+      { chord: "G", time: 13.5, confidence: 0.05 },
+      { chord: "D", time: 14.625, confidence: 0.04 },
+      { chord: "A", time: 15.75, confidence: 0.04 },
+    ],
+    17,
+    "Beginner",
+    "B minor",
+  );
+  assert.deepEqual(
+    shortMissingStep.slice(0, 5).map(({ chord }) => chord),
+    ["Bm", "G", "D", "A", "Bm"],
+  );
+  assert.equal(shortMissingStep[2].inferred, true);
+
+  const alternateGuitarLoop = completeRepeatedMinorProgression(
+    [
+      { chord: "F#m", time: 0 },
+      { chord: "A", time: 2 },
+      { chord: "E", time: 4 },
+      { chord: "F#m", time: 8 },
+      { chord: "A", time: 10 },
+      { chord: "E", time: 12 },
+      { chord: "B7sus4", time: 14 },
+      { chord: "F#m", time: 16 },
+      { chord: "A", time: 18 },
+      { chord: "E", time: 20 },
+      { chord: "B7sus4", time: 22 },
+      { chord: "F#m", time: 24 },
+      { chord: "A", time: 26 },
+      { chord: "E", time: 28 },
+    ],
+    32,
+    "Beginner",
+    "F# minor",
+  );
+  assert.deepEqual(
+    alternateGuitarLoop.slice(0, 5).map(({ chord }) => chord),
+    ["F#m", "A", "E", "B7sus4", "F#m"],
+  );
+  assert.equal(alternateGuitarLoop[3].inferred, true);
+
+  const rareReturn = refineRepeatedProgression(
+    [
+      { chord: "F#m", time: 0 },
+      { chord: "E", time: 4 },
+      { chord: "G", time: 7, confidence: 0.06 },
+      { chord: "E", time: 10 },
+      { chord: "F#m", time: 14 },
+      { chord: "D", time: 18 },
+      { chord: "E", time: 22 },
+    ],
+    100,
+    "Beginner",
+    "F# minor",
+  );
+  assert.equal(rareReturn.some(({ chord }) => chord === "G"), false);
+});
+
+test("repeating pop progressions use a bounded rate-aware window phase", () => {
+  const shiversTiming = [
+    { chord: "Bm", time: 0 },
+    { chord: "G", time: 3.375 },
+    { chord: "D", time: 6.75 },
+    { chord: "A", time: 10.125 },
+    { chord: "Bm", time: 13.5 },
+    { chord: "G", time: 16.875 },
+    { chord: "D", time: 20.25 },
+    { chord: "A", time: 23.625 },
+    { chord: "Bm", time: 27 },
+    { chord: "G", time: 30.375 },
+    { chord: "D", time: 33.75 },
+    { chord: "A", time: 37.125 },
+  ];
+  const wakeTiming = [
+    { chord: "Bm", time: 0 },
+    { chord: "G", time: 1 },
+    { chord: "D", time: 2 },
+    { chord: "A", time: 3 },
+    { chord: "Bm", time: 4 },
+    { chord: "G", time: 5 },
+    { chord: "D", time: 6 },
+    { chord: "A", time: 7 },
+    { chord: "Bm", time: 8 },
+    { chord: "G", time: 9 },
+    { chord: "D", time: 10 },
+    { chord: "A", time: 11 },
+  ];
+  const shivers = alignRepeatedMinorProgression(
+    shiversTiming,
+    40.5,
+    "Beginner",
+    "B minor",
+  );
+  const wake = alignRepeatedMinorProgression(
+    wakeTiming,
+    12,
+    "Beginner",
+    "B minor",
+  );
+
+  assert.equal(shivers[1].alignmentTime, shivers[1].time + 0.375);
+  assert.equal(wake[1].alignmentTime, wake[1].time);
+  assert.equal(shivers[1].alignmentOffset, 0.375);
+  assert.equal(wake[1].alignmentOffset, 0);
+  assert.equal(shivers[1].alignmentSource, "audio-window");
+  assert.equal("alignmentLead" in shivers[1], false);
+  assert.deepEqual(
+    shivers.map(({ chord }) => chord),
+    shiversTiming.map(({ chord }) => chord),
+  );
+});
+
+test("relative-key refinement resolves major and minor tonal centers", () => {
+  assert.equal(
+    refineRelativeKey(
+      "F minor",
+      [
+        { chord: "G#", time: 0 },
+        { chord: "Fm", time: 4 },
+        { chord: "G#", time: 7 },
+        { chord: "Fm", time: 11 },
+        { chord: "G#", time: 14 },
+        { chord: "C#", time: 19 },
+        { chord: "D#", time: 22 },
+      ],
+      25,
+    ),
+    "G# major",
+  );
+  assert.equal(
+    refineRelativeKey(
+      "B minor",
+      [
+        { chord: "Bm", time: 0 },
+        { chord: "G", time: 6 },
+        { chord: "D", time: 9 },
+        { chord: "A", time: 12 },
+        { chord: "Bm", time: 15 },
+      ],
+      21,
+    ),
+    "B minor",
+  );
+});
+
+test("capo-normalized quality references preserve the sounding chords", () => {
+  for (const reference of SONG_QUALITY_REFERENCES) {
+    assert.deepEqual(
+      reference.writtenChords.map((chord) =>
+        transposeChord(chord, reference.capoFret)
+      ),
+      reference.soundingChords,
+      reference.id,
+    );
+  }
+  assert.equal(adviseCapo(["G#", "Fm", "C#", "D#"]).capoFret, 1);
+  assert.equal(
+    adviseCapo(["F#m", "A", "E", "B7sus4", "D"]).capoFret,
+    2,
+  );
+  assert.equal(keysEquivalent("B minor", "D major"), true);
+  assert.equal(keysEquivalent("F# minor", "A major"), true);
+  assert.equal(keysEquivalent("F minor", "A major"), false);
+});
+
+test("multi-song quality scoring reports chord and lyric misses", () => {
+  assert.deepEqual(
+    scoreChordVocabulary(["Bm", "G", "D", "A"], ["Bm", "G", "D", "Em"]),
+    {
+      matched: 3,
+      recall: 0.75,
+      precision: 0.75,
+      missing: ["A"],
+      extra: ["Em"],
+    },
+  );
+  assert.deepEqual(
+    scoreTranscriptAnchors("So wake me up while finding myself", [
+      "wake me up",
+      "finding myself",
+      "beating heart",
+    ]),
+    {
+      matched: 2,
+      recall: 2 / 3,
+      missing: ["beating heart"],
+    },
+  );
+  const shivers = SONG_QUALITY_REFERENCES.find(
+    (reference) => reference.id === "shivers",
+  );
+  const analysis = {
+    key: "B minor",
+    transcript:
+      "arrow to the heart strawberries give me the shivers sunlight cracks",
+    sections: [
+      {
+        label: "Verse",
+        lines: [
+          {
+            lyric: "I took an arrow to the heart",
+            chords: [{ chord: "Bm", at: 23 }],
+          },
+          {
+            lyric: "I never kissed a mouth that tastes like yours",
+            chords: [{ chord: "G", at: 28 }],
+          },
+          {
+            lyric: "Strawberries and something more I want it all",
+            chords: [
+              { chord: "D", at: 17 },
+              { chord: "A", at: 42 },
+            ],
+          },
+        ],
+      },
+    ],
+    debug: {
+      chordTimeline: [
+        { chord: "Bm", time: 0 },
+        { chord: "G", time: 1 },
+        { chord: "D", time: 2 },
+        { chord: "A", time: 3 },
+      ],
+    },
+  };
+  assert.equal(evaluateSongQuality(shivers, analysis).passed, true);
+});
+
+test("quality scoring checks the chord active at each lyric phrase", () => {
+  assert.deepEqual(
+    scoreChordAlignment(
+      [
+        {
+          lines: [
+            {
+              lyric: "Today is gonna be the day",
+              chords: [
+                { chord: "F#m", at: 0 },
+                { chord: "A", at: 15 },
+              ],
+            },
+            {
+              lyric: "That they're gonna throw it back",
+              chords: [{ chord: "E", at: 0 }],
+            },
+          ],
+        },
+      ],
+      [
+        { phrase: "Today is gonna", chord: "F#m" },
+        { phrase: "be the day", chord: "A" },
+        { phrase: "That they're", chord: "E" },
+        { phrase: "missing phrase", chord: "B7sus4" },
+      ],
+    ),
+    {
+      matched: 3,
+      recall: 0.75,
+      missing: [{ phrase: "missing phrase", chord: "B7sus4" }],
+      misplaced: [],
+    },
+  );
+
+  assert.deepEqual(
+    scoreChordAlignment(
+      [
+        {
+          lines: [
+            {
+              lyric: "I took an arrow to the heart",
+              chords: [{ chord: "Bm", at: 23 }],
+            },
+            {
+              lyric: "Guided by a beating heart",
+              chords: [
+                { chord: "Bm", at: 0 },
+                { chord: "G", at: 10 },
+                { chord: "D", at: 20 },
+                { chord: "A", at: 25 },
+              ],
+            },
+          ],
+        },
+      ],
+      [
+        { phrase: "heart", chord: "Bm", changeAtPhrase: true },
+        { phrase: "a beating", chord: "G", changeAtPhrase: true },
+        {
+          phrase: "Guided by a beating heart",
+          chord: "A",
+          trailing: true,
+        },
+      ],
+    ),
+    {
+      matched: 3,
+      recall: 1,
+      missing: [],
+      misplaced: [],
+    },
   );
 });
 
@@ -507,6 +928,55 @@ test("Whisper word timestamps remove repeated phrases and repair a weak outro", 
   });
   assert.equal(parsed.text, "Take me home, country roads.");
   assert.ok(parsed.chunks.every((word) => Number.isFinite(word.timestamp[0])));
+});
+
+test("low-confidence Whisper words use locally aligned caption consensus", () => {
+  const primary = [
+    ["Darling,", 0.46],
+    ["just", 0.98],
+    ["darling.", 0.53],
+    ["Ride", 0.01],
+    ["in,", 0.52],
+    ["follow", 0.92],
+    ["my", 0.99],
+    ["lead", 0.99],
+  ].map(([text, probability], index) => ({
+    text,
+    probability,
+    timestamp: [index, index + 0.5],
+  }));
+  const captions = "Darling just dive right in follow my lead"
+    .split(" ")
+    .map((text, index) => ({
+      text,
+      timestamp: [index, index + 0.5],
+    }));
+  const consensus = mergeCaptionConsensus(primary, captions);
+
+  assert.deepEqual(
+    consensus.chunks.map(({ text }) => text),
+    ["Darling,", "just", "dive", "right", "in,", "follow", "my", "lead"],
+  );
+  assert.deepEqual(
+    consensus.corrections.map(({ from, to }) => [from, to]),
+    [
+      ["darling.", "dive"],
+      ["Ride", "right"],
+    ],
+  );
+});
+
+test("phrase-level cleanup repairs a contextual speech recognition error", () => {
+  const chunks = "Guided by a beaten heart"
+    .split(" ")
+    .map((text, index) => ({
+      text,
+      timestamp: [index, index + 0.5],
+    }));
+  const repaired = repairTranscriptPhrases(chunks);
+
+  assert.equal(repaired.map(({ text }) => text).join(" "), "Guided by a beating heart");
+  assert.equal(repaired[3].phraseCorrection, true);
 });
 
 test("Country Roads reference progression stays complete and aligned by phrase", () => {
@@ -683,6 +1153,92 @@ test("a mid-phrase chord change snaps to its timed word instead of drifting", ()
   ]);
 });
 
+test("a chord inside the final word of one cue does not jump to the next row", () => {
+  const sections = buildSections(
+    "one two three",
+    [
+      { text: "one", timestamp: [10, 10.5], probability: 0.99, group: 0 },
+      { text: "two", timestamp: [10.5, 11], probability: 0.99, group: 0 },
+      { text: "three", timestamp: [11.2, 11.7], probability: 0.99, group: 1 },
+    ],
+    [
+      { chord: "A", time: 10, alignmentTime: 10.1 },
+      { chord: "E", time: 10.4, alignmentTime: 10.6 },
+    ],
+  );
+
+  assert.deepEqual(sections[0].lines, [
+    {
+      lyric: "one two",
+      chords: [
+        { chord: "A", at: 0 },
+        { chord: "E", at: 4 },
+      ],
+    },
+    { lyric: "three", chords: [{ chord: "E", at: 0 }] },
+  ]);
+});
+
+test("the first vocal pickup keeps the incoming tonic on its actual word", () => {
+  const [line] = buildSections(
+    "I took an arrow to the heart",
+    [
+      { text: "I", timestamp: [20.46, 21.14], probability: 0.99, group: 0 },
+      { text: "took", timestamp: [21.14, 21.38], probability: 0.99, group: 0 },
+      { text: "an", timestamp: [21.38, 21.7], probability: 0.99, group: 0 },
+      { text: "arrow", timestamp: [21.7, 22.02], probability: 0.99, group: 0 },
+      { text: "to", timestamp: [22.02, 22.28], probability: 0.99, group: 0 },
+      { text: "the", timestamp: [22.28, 22.46], probability: 0.99, group: 0 },
+      { text: "heart", timestamp: [22.46, 22.92], probability: 0.99, group: 0 },
+    ],
+    [
+      { chord: "A", time: 16.875, alignmentTime: 17.25 },
+      { chord: "Bm", time: 22.125, alignmentTime: 22.5 },
+      { chord: "G", time: 25.5, alignmentTime: 25.875 },
+    ],
+    "B minor",
+  ).flatMap((section) => section.lines);
+
+  assert.deepEqual(line.chords, [
+    { chord: "Bm", at: "I took an arrow to the ".length },
+  ]);
+});
+
+test("a progression chord in a vocal gap is preserved at the prior line end", () => {
+  const lines = buildSections(
+    "heart I can't",
+    [
+      { text: "heart", timestamp: [13.76, 14.44], probability: 0.99, group: 0 },
+      { text: "I", timestamp: [15.8, 16.48], probability: 0.99, group: 1 },
+      { text: "can't", timestamp: [16.48, 16.76], probability: 0.99, group: 1 },
+    ],
+    [
+      { chord: "D", time: 14.25, alignmentTime: 14.17 },
+      { chord: "A", time: 15, alignmentTime: 14.92 },
+      { chord: "Bm", time: 15.75, alignmentTime: 15.67 },
+      { chord: "G", time: 16.6875, alignmentTime: 16.61 },
+    ],
+    "B minor",
+  ).flatMap((section) => section.lines);
+
+  assert.deepEqual(lines, [
+    {
+      lyric: "heart",
+      chords: [
+        { chord: "D", at: 0 },
+        { chord: "A", at: 5 },
+      ],
+    },
+    {
+      lyric: "I can't",
+      chords: [
+        { chord: "Bm", at: 0 },
+        { chord: "G", at: 2 },
+      ],
+    },
+  ]);
+});
+
 test("lyric alignment keeps the active chord and every change inside the line", () => {
   const sections = buildSections(
     "one two three four five six seven eight",
@@ -703,7 +1259,7 @@ test("lyric alignment keeps the active chord and every change inside the line", 
   assert.equal(sections[0].lines[0].chords[0].at, 0);
   assert.ok(
     sections[0].lines[0].chords.every(
-      ({ at }) => at >= 0 && at < sections[0].lines[0].lyric.length,
+      ({ at }) => at >= 0 && at <= sections[0].lines[0].lyric.length,
     ),
   );
 });
@@ -719,6 +1275,18 @@ test("chord positions snap to words and later collisions replace stale chords", 
     [
       { chord: "A", at: 0 },
       { chord: "E", at: 7 },
+    ],
+  );
+  assert.deepEqual(
+    snapChordPositions("Guided by a beating heart", [
+      { chord: "D", at: 20 },
+      { chord: "A", at: 25 },
+      { chord: "Bm", at: 25 },
+    ]),
+    [
+      { chord: "D", at: 20 },
+      { chord: "A", at: 25 },
+      { chord: "Bm", at: 25 },
     ],
   );
 });

@@ -10,6 +10,7 @@ const EASY_OPEN_CHORDS = new Set([
   "Em",
   "Dm",
   "A7",
+  "A7sus4",
   "C7",
   "D7",
   "E7",
@@ -52,7 +53,7 @@ export function beginnerChordDifficulty(chord: string) {
 
   if (
     score >= 3 &&
-    /^(C|G|D|A|E)(?:maj7|m7|7|sus2|sus4|add9)$/.test(base)
+    /^(C|G|D|A|E)(?:maj7|m7|7|7sus4|sus2|sus4|add9)$/.test(base)
   ) {
     score = 1.1;
   }

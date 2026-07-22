@@ -59,8 +59,9 @@ flowchart LR
     TMP --> FFMPEG["FFmpeg decoding<br/>mono + accompaniment"]
     TMP --> ASR["Whisper Turbo CLI<br/>word timestamps"]
     ASR -. "fallback" .-> HF["Transformers.js<br/>Whisper Small q8"]
-    CAPTIONS --> ALIGN["Lyric cleanup and<br/>word-level alignment"]
-    ASR --> ALIGN
+    CAPTIONS --> CONSENSUS["Low-confidence<br/>caption consensus"]
+    ASR --> CONSENSUS
+    CONSENSUS --> ALIGN["Lyric cleanup and<br/>word-level alignment"]
     HF --> ALIGN
 
     FFMPEG --> MUSIC["Tempo, chroma, key,<br/>and chord analysis"]
@@ -86,20 +87,28 @@ flowchart LR
    - A stereo center-cancelled signal is used when possible to reduce lead-vocal
      interference during chord analysis.
 3. **Lyrics**
-   - Timed YouTube captions are preferred when available.
-   - Otherwise, the local Whisper Turbo CLI generates word timestamps.
+   - The local Whisper Turbo CLI is the primary transcription path and
+     generates word timestamps.
+   - When timed YouTube captions are available, they are aligned locally with
+     Whisper and only replace low-confidence words supported by surrounding
+     matches. Captions remain the fallback if the CLI is unavailable.
    - If the CLI is unavailable, the app falls back to the quantized
      `onnx-community/whisper-small.en` model through Transformers.js.
    - Cleanup removes non-vocal cues, music symbols, weak fade-out
-     hallucinations, and low-confidence repeated phrases.
+     hallucinations, low-confidence repeated phrases, and known contextual
+     speech-recognition errors.
 4. **Harmony**
    - Tempo is estimated from the onset-energy autocorrelation.
    - Goertzel-based chroma features and major/minor key profiles score chord
      candidates.
-   - A transition-aware path search and confidence-based smoothing remove brief
-     false changes while preserving cadences.
-   - Chord events are aligned to timed lyric words so positioning does not drift
-     as the song progresses.
+   - A transition-aware path search, key-aware vocabulary constraints, and
+     confidence-aware pop-loop completion remove brief false changes, restore
+     weak or missing steps such as Bm–G–D–A, and preserve cadences.
+   - Chord events use a bounded, chord-rate-aware window phase and absolute
+     word timestamps, so alignment cannot drift as a song progresses. Changes
+     during a vocal rest remain visible at the end of the preceding lyric row.
+   - The compact Chord View recognizes strongly repeated four-chord loops and
+     displays complete playable bars even when caption rows wrap mid-cycle.
 5. **Arrangement**
    - Guitar complexity controls chord quality and voicing presentation.
    - Bass arrangements convert the harmonic timeline into roots, fifths,
@@ -250,16 +259,20 @@ server/
   analyze.mjs           Audio decoding and music-analysis pipeline
   transcription.mjs     Whisper word parsing and transcript repair
   captions.mjs          YouTube JSON3/VTT caption parsing
+  quality.mjs           Reference-song quality metrics
   bass.mjs              Skill-aware bass instructions
 scripts/
   local-dev.mjs         Starts the web and analysis processes together
   evaluate-song.mjs     Runs repeatable analysis experiments on local media
+  benchmark-song-quality.mjs
+                         Scores chord, lyric, and alignment quality
 tests/
   rendered-html.test.mjs
+  fixtures/song-quality-references.mjs
 docs/screenshots/
-  landing.png
-  guitar-country-roads.png
-  bass-shivers.png
+  landing-chrome-v2.jpg
+  guitar-country-roads-chrome-v2.jpg
+  bass-treasure.jpg
 ```
 
 ## Validation
@@ -279,7 +292,28 @@ npm run lint
 
 The tests cover server-rendered intake UI, guitar and bass arrangements,
 transposition, capo advice, editing, auto-scroll speeds, chord detection,
-transcript cleanup, word-level alignment, and reference-song progressions.
+transcript cleanup, caption consensus, word-level alignment, and
+reference-song progressions.
+
+### Five-song quality benchmark
+
+The quality loop uses the exact requested YouTube recordings for Country Roads,
+Wake Me Up, Wonderwall, Shivers, and Perfect. Reference fixtures record the
+corresponding Ultimate Guitar chord vocabularies, representative transitions,
+lyric anchors, and lyric/chord alignment anchors. Capo arrangements are
+transposed to their sounding key before comparison.
+
+After placing locally evaluated JSON results in `.fretly-eval/quality-loop`,
+run:
+
+```bash
+node scripts/benchmark-song-quality.mjs \
+  .fretly-eval/quality-loop production --strict
+```
+
+The strict gate requires all five songs to meet the chord-vocabulary,
+progression, transcription, and alignment thresholds. Evaluation media and
+generated result files remain local and are excluded from Git.
 
 ## Privacy and media handling
 

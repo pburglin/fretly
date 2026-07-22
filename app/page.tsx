@@ -3,7 +3,7 @@
 import { FormEvent, useEffect, useMemo, useRef, useState } from "react";
 import { adviseCapo } from "./capo";
 import { BASS_SKILL_COPY, buildBassPattern } from "./bass";
-import { buildChordRows } from "./chord-view";
+import { buildChordRows, detectRepeatedChordCycle } from "./chord-view";
 import { parseSection, serializeSection } from "./editor";
 import {
   getAutoScrollTarget,
@@ -92,6 +92,8 @@ const CHORD_FINGERINGS: Record<string, { frets: string[]; fingers: number[] }> =
   E7: { frets: ["0", "2", "0", "1", "0", "0"], fingers: [0, 2, 0, 1, 0, 0] },
   G7: { frets: ["3", "2", "0", "0", "0", "1"], fingers: [3, 2, 0, 0, 0, 1] },
   A7: { frets: ["x", "0", "2", "0", "2", "0"], fingers: [0, 0, 1, 0, 2, 0] },
+  A7sus4: { frets: ["x", "0", "2", "0", "3", "0"], fingers: [0, 0, 1, 0, 2, 0] },
+  B7sus4: { frets: ["x", "2", "4", "2", "5", "0"], fingers: [0, 1, 2, 1, 4, 0] },
   Fmaj7: { frets: ["x", "x", "3", "2", "1", "0"], fingers: [0, 0, 3, 2, 1, 0] },
   "D/F#": { frets: ["2", "0", "0", "2", "3", "2"], fingers: [1, 0, 0, 2, 4, 3] },
   Em7: { frets: ["0", "2", "2", "0", "3", "0"], fingers: [0, 1, 2, 0, 3, 0] },
@@ -163,7 +165,7 @@ function ChordDiagram({
 }) {
   const simpleChord = chord
     .replace(/m7b5$/, "m")
-    .replace(/(maj9|maj7|add9|sus2|sus4|7|6)$/, "")
+    .replace(/(maj9|maj7|add9|7sus4|sus2|sus4|7|6)$/, "")
     .replace(/(m11|m9|m7|m6)$/, "m");
   const fingering =
     CHORD_FINGERINGS[chord] ??
@@ -362,24 +364,36 @@ function StackedLine({
   instrument: Instrument;
   skill: SkillLevel;
 }) {
-  const rowLength = Math.max(line.lyric.length + 8, 48);
+  const trailingChordCount = line.chords.filter(
+    (change) => change.at >= line.lyric.length,
+  ).length;
+  const rowLength = Math.max(
+    line.lyric.length + Math.max(1, trailingChordCount) * 6 + 8,
+    48,
+  );
   return (
     <div className="stacked-line">
       <div className="chord-row" style={{ minWidth: `${rowLength}ch` }}>
-        {line.chords.map((change, index) => (
-          <span
-            className="stacked-chord-position"
-            style={{ left: `${Math.min(change.at, rowLength - 6)}ch` }}
-            key={`${change.chord}-${index}`}
-          >
-            <ChordReference
-              chord={transposeChord(change.chord, chordSteps)}
-              originalChord={change.chord}
-              instrument={instrument}
-              skill={skill}
-            />
-          </span>
-        ))}
+        {line.chords.map((change, index) => {
+          const samePositionBefore = line.chords
+            .slice(0, index)
+            .filter((candidate) => candidate.at === change.at).length;
+          const visualAt = change.at + samePositionBefore * 5;
+          return (
+            <span
+              className="stacked-chord-position"
+              style={{ left: `${Math.min(visualAt, rowLength - 6)}ch` }}
+              key={`${change.chord}-${index}`}
+            >
+              <ChordReference
+                chord={transposeChord(change.chord, chordSteps)}
+                originalChord={change.chord}
+                instrument={instrument}
+                skill={skill}
+              />
+            </span>
+          );
+        })}
       </div>
       <div className="lyric-row">{line.lyric}</div>
     </div>
@@ -397,6 +411,9 @@ function ChordOnlyView({
   chordSteps: number;
   capoFret: number;
 }) {
+  const repeatedCycle = detectRepeatedChordCycle(
+    song.sections.flatMap((section) => section.lines),
+  );
   return (
     <div className="chord-only-view">
       <header className="chord-view-print-header">
@@ -415,7 +432,7 @@ function ChordOnlyView({
       </header>
       <div className="chord-parts-grid">
         {song.sections.map((section, sectionIndex) => {
-          const rows = buildChordRows(section.lines);
+          const rows = buildChordRows(section.lines, repeatedCycle);
           return (
             <article
               className="chord-part-card"

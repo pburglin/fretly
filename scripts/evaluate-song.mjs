@@ -15,11 +15,12 @@ const [
   outputArgument,
   captionArgument,
   sourceContext = "",
+  evaluationMode = "",
 ] = process.argv;
 
 if (!audioArgument || !outputArgument) {
   console.error(
-    "Usage: node scripts/evaluate-song.mjs <audio> <skill> <output.json> [captions.json3|captions.vtt]",
+    "Usage: node scripts/evaluate-song.mjs <audio> <skill> <output.json> [captions.json3|captions.vtt] [source context] [prefer-captions]",
   );
   process.exitCode = 1;
 } else {
@@ -46,6 +47,7 @@ if (!audioArgument || !outputArgument) {
   const analysis = await analyzeAudioFile(audioPath, skill, captionChunks, {
     includeDebug: true,
     sourceContext,
+    preferCaptionTranscription: evaluationMode === "prefer-captions",
   });
   await writeFile(outputPath, `${JSON.stringify(analysis, null, 2)}\n`);
   console.log(
